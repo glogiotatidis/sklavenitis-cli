@@ -36,6 +36,10 @@ jobs:
           sudo apt-get install -y libatomic1 xvfb
           python -m pip install playwright
           python -m playwright install --with-deps chromium
+      - name: Login diagnostics
+        if: env.SKLAVENITIS_EMAIL != '' && env.SKLAVENITIS_PASSWORD != ''
+        continue-on-error: true
+        run: xvfb-run -a python scripts/login_diagnose.py
       - name: Browser login and export the session
         if: env.SKLAVENITIS_EMAIL != '' && env.SKLAVENITIS_PASSWORD != ''
         run: |
