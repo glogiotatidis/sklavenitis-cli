@@ -73,6 +73,30 @@ def main() -> int:
         print("validation_messages=" + str([redact(m, email) for m in messages if m.strip()]))
         print("login_form_present_after=" + str(page.locator("#login_form").count() > 0))
         print("page_path_after=" + urlsplit(page.url).path)
+        page_html = page.content().lower()
+        print("page_has_logout=" + str(
+            "αποσύνδεση" in page_html or "αποσυνδεση" in page_html
+            or "/account/logout" in page_html
+        ))
+        print("page_has_account_link=" + str("/account/istoriko-paraggelion" in page_html))
+
+        try:
+            account_page = page.goto(BASE + "account/", wait_until="domcontentloaded",
+                                     timeout=30_000)
+            print("browser_account_status=" + str(account_page.status if account_page else ""))
+            print("browser_account_path=" + urlsplit(page.url).path)
+            print("browser_account_login_form=" + str(page.locator("#login_form").count() > 0))
+        except PlaywrightTimeoutError:
+            print("browser_account_timeout=True")
+
+        try:
+            orders_page = page.goto(BASE + "account/istoriko-paraggelion/",
+                                    wait_until="domcontentloaded", timeout=30_000)
+            print("browser_orders_status=" + str(orders_page.status if orders_page else ""))
+            print("browser_orders_path=" + urlsplit(page.url).path)
+            print("browser_orders_table=" + str(page.locator("table.table-order").count() > 0))
+        except PlaywrightTimeoutError:
+            print("browser_orders_timeout=True")
 
         auth_after = next(
             (c["value"] for c in context.cookies() if c["name"] == AUTH), None
