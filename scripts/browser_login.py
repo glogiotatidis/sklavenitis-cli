@@ -16,6 +16,7 @@ import os
 import sys
 from pathlib import Path
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 BASE = "https://www.sklavenitis.gr/"
@@ -40,25 +41,32 @@ def main() -> int:
         page.wait_for_selector("#login_form", state="visible", timeout=30_000)
         page.fill("#Email", email)
         page.fill("#Password", password)
+        submitted = False
         try:
-            page.evaluate("document.querySelector('#Login').requestSubmit()")
-        except Exception:
+            with page.expect_response(
+                lambda response: "LoginUserFlow" in response.url, timeout=30_000
+            ):
+                page.evaluate("document.querySelector('#Login').requestSubmit()")
+            submitted = True
+        except PlaywrightTimeoutError:
             pass
-        for _ in range(60):
-            page.wait_for_timeout(500)
-            jar = context.cookies()
-            if any(c["name"] == AUTH_COOKIE and c["value"] for c in jar):
-                cookies = jar
-                break
-        if cookies:
-            # A non-empty auth cookie is not proof: an anonymous session can
-            # carry one too. The account page is the authority.
-            page.goto(BASE + "account/", wait_until="domcontentloaded", timeout=60_000)
-            final = page.url
-            ok = ("/account/signin" not in final
-                  and "/account/login" not in final
-                  and page.locator("#login_form").count() == 0)
-            cookies = context.cookies()
+        if submitted:
+            page.wait_for_timeout(1000)
+            # The sign-in page can carry an anonymous auth cookie, so the
+            # account page is the only authority on whether login succeeded.
+            try:
+                page.goto(BASE + "account/", wait_until="commit", timeout=30_000)
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=15_000)
+                except PlaywrightTimeoutError:
+                    pass
+                final = page.url
+                ok = ("/account/signin" not in final
+                      and "/account/login" not in final
+                      and page.locator("#login_form").count() == 0)
+                cookies = context.cookies()
+            except PlaywrightTimeoutError:
+                ok = False
         browser.close()
 
     if ok:
