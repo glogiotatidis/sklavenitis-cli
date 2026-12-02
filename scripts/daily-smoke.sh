@@ -118,6 +118,19 @@ if ! jq -e '.ok == true' "$CFG/logout.json" >/dev/null; then
 fi
 LOGGED_OUT=1
 
+python3 - <<'PY'
+import json, os
+path = os.path.join(os.environ["SKLAVENITIS_CONFIG_DIR"], "cookies.json")
+try:
+    cookies = json.load(open(path))
+except Exception:
+    cookies = []
+print("post_logout_cookie_count=" + str(len(cookies)))
+print("post_logout_auth_cookie=" + str(any(
+    c.get("name") == ".AspNet.ApplicationCookie_Frontend4" for c in cookies
+)))
+PY
+
 echo "== post-logout status"
 sklavenitis auth status --json >"$CFG/status-after.json" || true
 echo "post_logout_authenticated=$(jq -r '.authenticated // "missing"' "$CFG/status-after.json" 2>/dev/null || echo missing)"
