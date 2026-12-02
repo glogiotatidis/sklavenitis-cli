@@ -48,8 +48,8 @@ sklavenitis cart clear --json
 sklavenitis delivery --json
 sklavenitis delivery set 1 --json
 sklavenitis auth status --json
-sklavenitis auth login --browser --json           # recommended; real form via Playwright
-sklavenitis auth login --json                     # direct fallback; may be reCAPTCHA-blocked
+sklavenitis auth login --json                     # default: real form via Playwright
+sklavenitis auth login --direct --json            # HTTP fallback; may be reCAPTCHA-blocked
 sklavenitis auth import --cookie '<Cookie header>' --json
 sklavenitis auth logout --json
 ```
@@ -92,9 +92,9 @@ sklavenitis auth logout --json
   compare the line quantity before retrying; a blind retry can double the quantity.
 - Never print, log, or commit the Cookie header, `cookies.json`, `config.json`, or a captured
   `.har`. The session is personal data.
-- If direct `auth login` fails, use `auth login --browser` (Playwright/Chromium; headed, or
-  `xvfb-run` on a headless host). If Playwright is unavailable, use `auth import` with a Cookie
-  header from a logged-in browser. Do not retry the password blindly.
+- `auth login` uses Playwright/Chromium (headed, or `xvfb-run` on a headless host) by default; if
+  Playwright is unavailable use `auth login --direct`, else `auth import` with a Cookie header from
+  a logged-in browser. Do not retry the password blindly.
 - If `cart add` returns an address error, set an address once; if it returns a slot error, run
   `delivery` and choose a valid slot. The first add is slower because it walks the guest wizard.
 - Do not invent prices, totals, availability, or delivery dates. Those fields come from the JSON.
@@ -115,7 +115,7 @@ pipx install .
 python3 -m venv .venv && .venv/bin/pip install -e .
 ```
 
-For `auth login --browser`, install the optional browser extra and Chromium:
+For the default browser login (`auth login`), install the optional browser extra and Chromium:
 
 ```bash
 python -m pip install playwright

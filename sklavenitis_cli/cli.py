@@ -463,15 +463,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     al.add_argument("--email", default=None, help=f"or ${EMAIL_ENV}")
     al.add_argument("--password", default=None, help=f"or ${PASSWORD_ENV}")
     al.add_argument("--recaptcha-token", default=None,
-                    help=f"reCAPTCHA v3 token if the site demands one (or ${RECAPTCHA_ENV})")
-    al.add_argument("--browser", action="store_true",
-                    help="log in through the real form with Playwright "
-                         "(needs the optional browser extra)")
+                    help=f"reCAPTCHA v3 token for --direct (or ${RECAPTCHA_ENV})")
+    mode = al.add_mutually_exclusive_group()
+    mode.add_argument("--browser", dest="browser", action="store_true", default=True,
+                      help="submit the real form with Playwright (default; "
+                           "needs the optional browser extra)")
+    mode.add_argument("--direct", dest="browser", action="store_false",
+                      help="post the form over HTTP instead (best-effort; may hit reCAPTCHA)")
     al.add_argument("--headless", action="store_true",
-                    help="with --browser, run headless (default: headed)")
+                    help="with the browser form, run headless (default: headed)")
     al.add_argument("--no-remember", dest="remember", action="store_false",
                     help="do not ask the site to remember the login")
-    al.set_defaults(func=cmd_auth, remember=True, browser=False, headless=False)
+    al.set_defaults(func=cmd_auth, remember=True, headless=False)
     ast = auth_sub.add_parser("status", parents=[common], help="show whether the session is logged in")
     ast.set_defaults(func=cmd_auth)
     alo = auth_sub.add_parser("logout", parents=[common], help="log out and clear local cookies")

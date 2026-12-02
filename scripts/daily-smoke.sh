@@ -32,7 +32,7 @@ if [ "${SKLAVENITIS_BROWSER_LOGIN:-0}" = "1" ]; then
     sklavenitis auth status --json >"$CFG/status.json"
     jq -e '.authenticated == true' "$CFG/status.json" >/dev/null
 else
-    sklavenitis auth login --json >"$CFG/login.json"
+    sklavenitis auth login --direct --json >"$CFG/login.json"
     jq -e '.authenticated == true' "$CFG/login.json" >/dev/null
     sklavenitis auth status --json >"$CFG/status.json"
     jq -e '.authenticated == true' "$CFG/status.json" >/dev/null

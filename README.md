@@ -5,9 +5,10 @@
 [![account-live](https://github.com/glogiotatidis/sklavenitis-cli/actions/workflows/account-live.yml/badge.svg)](https://github.com/glogiotatidis/sklavenitis-cli/actions/workflows/account-live.yml)
 
 [Sklavenitis.gr](https://www.sklavenitis.gr) in the terminal: product search, delivery slots, your
-real cart, and order history — guest or logged in. No browser automation, no API key, **no runtime
-dependencies**; the package talks to the site with `urllib` and parses its HTML with the standard
-library.
+real cart, and order history — guest or logged in. Search, cart, and orders are plain HTTP:
+the package talks to the site with `urllib` and parses its HTML with the standard library, with
+no API key and **no runtime dependencies**. Only the reCAPTCHA-protected sign-in form uses the
+optional Playwright extra.
 
 The site requires a delivery address and a delivery slot before the first item lands in the cart.
 The CLI handles that: set an address once, then `cart add` defaults to the **nearest available
@@ -38,8 +39,8 @@ invocations.
 ## Log in (optional)
 
 ```bash
-sklavenitis auth login --browser           # real sign-in form via Playwright (recommended)
-sklavenitis auth login                     # direct POST, best-effort
+sklavenitis auth login                     # real sign-in form via Playwright (default)
+sklavenitis auth login --direct            # direct POST, best-effort
 sklavenitis auth status                    # logged in or guest, address, cookie path
 sklavenitis auth import --cookie '...'     # paste the Cookie header from a logged-in browser
 sklavenitis auth logout                    # POSTs the site's logout and clears local cookies
@@ -49,18 +50,19 @@ Credentials are never stored. `--email`/`--password` or `SKLAVENITIS_EMAIL`/`SKL
 avoid the prompt; the password flag is visible in the process list, so prefer the prompt or the
 environment.
 
-The login form runs **reCAPTCHA v3**. `auth login --browser` uses Playwright to submit the real
-form, verifies the protected order-history page, and stores the cookies; it is the reliable path.
-It needs the optional browser extra and a display:
+The login form runs **reCAPTCHA v3**, so `auth login` uses Playwright to submit the real form by
+default, verifies the protected order-history page, and stores the cookies. `--browser` is still
+accepted and is already the default. It needs the optional browser extra and a display:
 
 ```bash
 pip install playwright
 python -m playwright install --with-deps chromium
-sklavenitis auth login --browser
-# headless server: xvfb-run -a sklavenitis auth login --browser
+sklavenitis auth login
+# headless server: xvfb-run -a sklavenitis auth login
+# no browser available: sklavenitis auth login --direct
 ```
 
-The direct `auth login` posts the form itself and accepts a fresh token with
+`auth login --direct` posts the form itself and accepts a fresh token with
 `--recaptcha-token` (or `SKLAVENITIS_RECAPTCHA_TOKEN`), but the site may reject it. `auth import`
 remains the manual fallback; imported cookies are validated against the protected order-history
 page before they replace the current jar.
@@ -143,8 +145,8 @@ empty `items` array and a `detail_url`.
 `{name, sku, quantity, price, line_total, unit_price}`; `price` is the site’s display string and
 `line_total`/`unit_price` are numbers. Missing fields are `null`, not guessed.
 
-`auth login` → `{authenticated, email}`; `auth login --browser` →
-`{authenticated, browser, cookies}`; `auth status` → `{authenticated, cookies, config, address}`.
+`auth login` (default, Playwright) → `{authenticated, browser, cookies}`; `auth login --direct` →
+`{authenticated, email}`; `auth status` → `{authenticated, cookies, config, address}`.
 
 Errors with `--json` are `{"error": "..."}` on stderr with exit code `2`. A search with no results
 exits `1`.
@@ -164,8 +166,9 @@ exits `1`.
 - Selecting a delivery slot is two posts: `TimeSlotChangeUserFlow.TimeSlotSelection/` with the
   antiforgery token, then `TimeSlotChangeUserFlow.Index/` to confirm.
 - The login form is reCAPTCHA v3 (`grecaptcha.execute`). Direct HTTP login is best-effort even with
-  a fresh token; `auth login --browser` submits the real form with Playwright and is the reliable
-  path. The daily job uses that command, so the same login path is tested locally and in CI.
+  a fresh token, so `auth login` submits the real form with Playwright by default (`--direct` is the
+  HTTP path; `--browser` is still accepted and is the default). The daily job uses that command, so
+  the same login path is tested locally and in CI.
 - Sklavenitis sits behind Akamai. From GitHub-hosted runners, `curl` with a Firefox UA still gets
   HTTP 403, while Python `urllib` with the same UA gets 200; a UA with a custom suffix such as
   `sklavenitis-cli/0.1.0` is also rejected. That is why `_http.UA` is a plain browser string with

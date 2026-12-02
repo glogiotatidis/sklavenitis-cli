@@ -21,7 +21,8 @@ def browser_login(email: str, password: str, *, headless: bool = False) -> dict:
     except ImportError as exc:
         raise AuthError(
             "browser login needs Playwright: "
-            "pip install playwright && python -m playwright install --with-deps chromium"
+            "pip install playwright && python -m playwright install --with-deps chromium "
+            "(or run `sklavenitis auth login --direct`)"
         ) from exc
 
     cookies: list[dict] = []
