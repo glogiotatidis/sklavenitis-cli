@@ -2,7 +2,7 @@
 
 The site rejects the dependency-free CLI's direct login even with a reCAPTCHA
 token (the form is bound to the browser session). This helper submits the real
-form with the runner's Chrome, verifies it reaches `/account/`, then writes the
+form with Playwright's Chromium, verifies it reaches `/account/`, then writes the
 site cookies into the CLI's config directory, exactly like
 `sklavenitis auth import`. A sign-in page after submit means the credentials are
 wrong, the account is unconfirmed/blocked, or the automated browser is rejected;
@@ -31,7 +31,7 @@ def main() -> int:
     ok = False
     cookies: list[dict] = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel="chrome", headless=True,
+        browser = p.chromium.launch(headless=True,
                                     args=["--disable-blink-features=AutomationControlled"])
         context = browser.new_context(user_agent=UA, locale="el-GR")
         page = context.new_page()

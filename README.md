@@ -183,9 +183,9 @@ Two scheduled workflows:
   endpoints.
 - **`account-live.yml`** (05:45 UTC): the full account lifecycle in `scripts/daily-smoke.sh` —
   login, status, delivery, address, search, add, set quantity, remove, order history, one order
-  detail, logout, and a post-logout status check. `scripts/browser_login.py` uses Playwright and the
-  runner's Chrome to submit the real sign-in form and export the session cookies; the CLI itself
-  stays dependency-free.
+  detail, logout, and a post-logout status check. `scripts/browser_login.py` uses Playwright's
+  Chromium to submit the real sign-in form and export the session cookies; the CLI itself stays
+  dependency-free.
 
 Configure the repository secrets **`SKLAVENITIS_EMAIL`** and **`SKLAVENITIS_PASSWORD`**. Use a
 dedicated test account **with at least one past order** — the job asserts `.count >= 1` and then
