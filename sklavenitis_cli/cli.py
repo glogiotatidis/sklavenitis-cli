@@ -321,8 +321,13 @@ def cmd_auth(args: argparse.Namespace) -> int:
     if action == "login":
         email = _credential(args, args.email, EMAIL_ENV, "Sklavenitis email: ")
         password = _credential(args, args.password, PASSWORD_ENV, "Sklavenitis password: ")
-        token = args.recaptcha_token or os.environ.get(RECAPTCHA_ENV)
-        data = client.login(email, password, remember=args.remember, recaptcha_token=token)
+        if args.browser:
+            from .browser import browser_login
+            data = browser_login(email, password, headless=args.headless)
+        else:
+            token = args.recaptcha_token or os.environ.get(RECAPTCHA_ENV)
+            data = client.login(email, password, remember=args.remember,
+                                recaptcha_token=token)
         if args.json:
             emit(data, args)
         else:
@@ -459,9 +464,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     al.add_argument("--password", default=None, help=f"or ${PASSWORD_ENV}")
     al.add_argument("--recaptcha-token", default=None,
                     help=f"reCAPTCHA v3 token if the site demands one (or ${RECAPTCHA_ENV})")
+    al.add_argument("--browser", action="store_true",
+                    help="log in through the real form with Playwright "
+                         "(needs the optional browser extra)")
+    al.add_argument("--headless", action="store_true",
+                    help="with --browser, run headless (default: headed)")
     al.add_argument("--no-remember", dest="remember", action="store_false",
                     help="do not ask the site to remember the login")
-    al.set_defaults(func=cmd_auth, remember=True)
+    al.set_defaults(func=cmd_auth, remember=True, browser=False, headless=False)
     ast = auth_sub.add_parser("status", parents=[common], help="show whether the session is logged in")
     ast.set_defaults(func=cmd_auth)
     alo = auth_sub.add_parser("logout", parents=[common], help="log out and clear local cookies")

@@ -38,7 +38,8 @@ invocations.
 ## Log in (optional)
 
 ```bash
-sklavenitis auth login                     # prompts for email/password if not passed
+sklavenitis auth login --browser           # real sign-in form via Playwright (recommended)
+sklavenitis auth login                     # direct POST, best-effort
 sklavenitis auth status                    # logged in or guest, address, cookie path
 sklavenitis auth import --cookie '...'     # paste the Cookie header from a logged-in browser
 sklavenitis auth logout                    # POSTs the site's logout and clears local cookies
@@ -48,11 +49,21 @@ Credentials are never stored. `--email`/`--password` or `SKLAVENITIS_EMAIL`/`SKL
 avoid the prompt; the password flag is visible in the process list, so prefer the prompt or the
 environment.
 
-The login form runs **reCAPTCHA v3**. The CLI posts the form directly and accepts a fresh token
-with `--recaptcha-token` (or `SKLAVENITIS_RECAPTCHA_TOKEN`). If the site rejects the automated
-login, log in once in a browser and use `auth import`: the CLI never pretends to solve the captcha.
-Imported cookies are validated against `/account/` before they replace the current jar, so a bad
-paste leaves the existing guest cart or login untouched.
+The login form runs **reCAPTCHA v3**. `auth login --browser` uses Playwright to submit the real
+form, verifies the protected order-history page, and stores the cookies; it is the reliable path.
+It needs the optional browser extra and a display:
+
+```bash
+pip install playwright
+python -m playwright install --with-deps chromium
+sklavenitis auth login --browser
+# headless server: xvfb-run -a sklavenitis auth login --browser
+```
+
+The direct `auth login` posts the form itself and accepts a fresh token with
+`--recaptcha-token` (or `SKLAVENITIS_RECAPTCHA_TOKEN`), but the site may reject it. `auth import`
+remains the manual fallback; imported cookies are validated against the protected order-history
+page before they replace the current jar.
 
 ## Search
 
@@ -132,7 +143,8 @@ empty `items` array and a `detail_url`.
 `{name, sku, quantity, price, line_total, unit_price}`; `price` is the site’s display string and
 `line_total`/`unit_price` are numbers. Missing fields are `null`, not guessed.
 
-`auth login` → `{authenticated, email}`; `auth status` → `{authenticated, cookies, config, address}`.
+`auth login` → `{authenticated, email}`; `auth login --browser` →
+`{authenticated, browser, cookies}`; `auth status` → `{authenticated, cookies, config, address}`.
 
 Errors with `--json` are `{"error": "..."}` on stderr with exit code `2`. A search with no results
 exits `1`.
@@ -151,10 +163,9 @@ exits `1`.
   `ZipCodeServed` must be true.
 - Selecting a delivery slot is two posts: `TimeSlotChangeUserFlow.TimeSlotSelection/` with the
   antiforgery token, then `TimeSlotChangeUserFlow.Index/` to confirm.
-- The login form is reCAPTCHA v3 (`grecaptcha.execute`). The CLI supports a supplied token and
-  cookie import instead of bundling a browser. On GitHub-hosted runners the form still rejects the
-  direct HTTP login even with a freshly minted token, so the daily job logs in through the real
-  form with Playwright and hands the cookies to the CLI (the `auth import` path).
+- The login form is reCAPTCHA v3 (`grecaptcha.execute`). Direct HTTP login is best-effort even with
+  a fresh token; `auth login --browser` submits the real form with Playwright and is the reliable
+  path. The daily job uses that command, so the same login path is tested locally and in CI.
 - Sklavenitis sits behind Akamai. From GitHub-hosted runners, `curl` with a Firefox UA still gets
   HTTP 403, while Python `urllib` with the same UA gets 200; a UA with a custom suffix such as
   `sklavenitis-cli/0.1.0` is also rejected. That is why `_http.UA` is a plain browser string with
@@ -183,9 +194,8 @@ Two scheduled workflows:
   endpoints.
 - **`account-live.yml`** (05:45 UTC): the full account lifecycle in `scripts/daily-smoke.sh` —
   login, status, delivery, address, search, add, set quantity, remove, order history, one order
-  detail, logout, and a post-logout status check. `scripts/browser_login.py` uses Playwright's
-  Chromium to submit the real sign-in form and export the session cookies; the CLI itself stays
-  dependency-free.
+  detail, logout, and a post-logout status check. The job installs the optional `[browser]` extra
+  and runs `sklavenitis auth login --browser` under Xvfb; the core CLI stays dependency-free.
 
 Configure the repository secrets **`SKLAVENITIS_EMAIL`** and **`SKLAVENITIS_PASSWORD`**. Use a
 dedicated test account **with at least one past order** — the job asserts `.count >= 1` and then
@@ -206,8 +216,8 @@ sklavenitis_cli/_http.py   urllib transport and a persistent cookie jar
 sklavenitis_cli/store.py   ~/.config/sklavenitis-cli (cookies 0600, address, slot)
 sklavenitis_cli/parse.py   the site's markup: search cards, cart lines, slots, orders
 sklavenitis_cli/api.py     endpoints, login, add-to-cart wizard, delivery, orders
+sklavenitis_cli/browser.py optional Playwright login (lazy import)
 sklavenitis_cli/cli.py     argparse surface and human/JSON output
-scripts/browser_login.py   CI-only browser login + cookie export for reCAPTCHA v3
 scripts/daily-smoke.sh     daily account lifecycle, used by account-live.yml
 SKILL.md                   agent skill: when and how to call the CLI
 ```
