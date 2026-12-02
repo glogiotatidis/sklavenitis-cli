@@ -33,7 +33,7 @@ jobs:
         if: env.SKLAVENITIS_EMAIL != '' && env.SKLAVENITIS_PASSWORD != ''
         run: |
           sudo apt-get update
-          sudo apt-get install -y libatomic1
+          sudo apt-get install -y libatomic1 xvfb
           python -m pip install playwright
           python -m playwright install --with-deps chromium
       - name: Browser login and export the session
@@ -43,7 +43,7 @@ jobs:
           mkdir -p "$SESSION_DIR"
           export SKLAVENITIS_CONFIG_DIR="$SESSION_DIR"
           echo "SKLAVENITIS_CONFIG_DIR=$SESSION_DIR" >> "$GITHUB_ENV"
-          python scripts/browser_login.py
+          xvfb-run -a python scripts/browser_login.py
       - name: Login, search, cart, orders, logout
         if: env.SKLAVENITIS_EMAIL != '' && env.SKLAVENITIS_PASSWORD != ''
         run: bash scripts/daily-smoke.sh

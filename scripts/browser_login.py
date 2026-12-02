@@ -32,7 +32,9 @@ def main() -> int:
     ok = False
     cookies: list[dict] = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True,
+        # Run under Xvfb in CI: a headed browser is much less likely to be
+        # rejected by the site's bot checks than headless Chromium.
+        browser = p.chromium.launch(headless=False,
                                     args=["--disable-blink-features=AutomationControlled"])
         context = browser.new_context(user_agent=UA, locale="el-GR")
         page = context.new_page()
