@@ -120,14 +120,15 @@ class Api:
         # session. The order-history page is protected and is the authority.
         # It can answer the first request with a 403 bot challenge; that
         # response sets the cookie the retry needs.
-        url = BASE + "/account/istoriko-paraggelion/"
-        r = self.session.get(url, headers={"Referer": BASE + "/account/"})
+        path = "/account/istoriko-paraggelion"
+        r = self.session.get(BASE + path + "/", headers={"Referer": BASE + "/account/"})
         if r.status == 403:
-            r = self.session.get(url, headers={"Referer": BASE + "/account/"})
-        final = (r.url or "").rstrip("/")
+            r = self.session.get(BASE + path + "/", headers={"Referer": BASE + "/account/"})
         if r.status != 200:
             return False
-        return "/account/signin" not in final and "/account/login" not in final
+        # Unauthenticated requests are redirected to the home page, not to a
+        # sign-in URL. Require the final path to be the protected page itself.
+        return urllib.parse.urlsplit(r.url or "").path.rstrip("/") == path
 
     def login(self, email: str, password: str, *, remember: bool = True,
               recaptcha_token: Optional[str] = None) -> dict[str, Any]:

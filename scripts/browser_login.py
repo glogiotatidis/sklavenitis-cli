@@ -15,6 +15,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
@@ -59,9 +60,8 @@ def main() -> int:
             try:
                 page.goto(BASE + "account/istoriko-paraggelion/",
                           wait_until="domcontentloaded", timeout=30_000)
-                final = page.url
-                ok = ("/account/signin" not in final
-                      and "/account/login" not in final
+                final_path = urlsplit(page.url).path.rstrip("/")
+                ok = (final_path == "/account/istoriko-paraggelion"
                       and page.locator("#login_form").count() == 0)
                 cookies = context.cookies()
             except PlaywrightTimeoutError:

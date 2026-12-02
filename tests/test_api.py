@@ -224,11 +224,19 @@ def test_auth_status_rejects_the_signin_page(tmp_path, monkeypatch) -> None:
     assert client.is_logged_in() is False
 
 
+def test_auth_status_rejects_the_home_redirect(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    page = _http.Response(200, {"content-type": "text/html"}, "<html>home</html>",
+                          "https://www.sklavenitis.gr/")
+    client = client_with([page])
+    assert client.is_logged_in() is False
+
+
 def test_login_posts_the_site_form(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
     login_html = '<form id="Login"><input name="__RequestVerificationToken" type="hidden" value="tok" /></form>'
     account = _http.Response(200, {"content-type": "text/html"},
-                             "<html>account</html>", "https://www.sklavenitis.gr/account/")
+                             "<html>orders</html>", api.ORDERS_URL)
     client = client_with([
         html("<html>home</html>"),
         html(login_html),
