@@ -96,6 +96,22 @@ def test_logged_in_add_reads_current_quantity(tmp_path, monkeypatch) -> None:
     }
 
 
+def test_authenticated_add_refuses_guest_fallback(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    client = client_with([
+        made(Items={}),                                      # current cart quantity
+        html('<form id="Login"></form>'),                    # add -> login modal
+    ])
+    client.session.cookie = lambda name: "session" if name == api.AUTH_COOKIE else None  # type: ignore[method-assign]
+
+    with pytest.raises(api.AuthError, match="cart was not changed"):
+        client.add("111111", 1, address=ADDRESS)
+
+    calls = client.session.calls  # type: ignore[attr-defined]
+    assert not any(call[2] == {"selectedAction": "ContinueAsGuest"} for call in calls)
+    assert [call[0] for call in calls] == ["POST", "POST"]
+
+
 def test_guest_wizard_walks_login_address_slot_then_add(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
     client = client_with([

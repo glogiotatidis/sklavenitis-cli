@@ -511,6 +511,16 @@ class Api:
                         "the site wants a login before adding to the cart; "
                         "run `sklavenitis auth login` or log in in a browser and import the cookie"
                     )
+                if self.authenticated_hint():
+                    # A guest cart is the wrong target when the jar carries an
+                    # account session: the item can be discarded when the
+                    # account cart takes over. Fail instead of degrading
+                    # silently; `auth logout` is the explicit guest path.
+                    raise AuthError(
+                        "the site asked for a login even though an account session is stored; "
+                        "the cart was not changed. Run `sklavenitis auth status`, re-login if "
+                        "the session is stale, or `sklavenitis auth logout` to use a guest cart"
+                    )
                 guest_done = True
                 self._cart_post({"selectedAction": "ContinueAsGuest"},
                                 modal=True, noredirect=True)
