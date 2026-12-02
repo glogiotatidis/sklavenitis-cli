@@ -106,11 +106,21 @@ sklavenitis order "$ORDER_NUMBER" --json >"$CFG/order.json"
 jq -e '(.order.items | type) == "array" and (.order.number != null)' "$CFG/order.json" >/dev/null
 
 echo "== logout"
-sklavenitis auth logout --json >"$CFG/logout.json"
-jq -e '.ok == true' "$CFG/logout.json" >/dev/null
+if ! sklavenitis auth logout --json >"$CFG/logout.json"; then
+    echo "logout_command_failed"
+    cat "$CFG/logout.json" 2>/dev/null || true
+    exit 1
+fi
+if ! jq -e '.ok == true' "$CFG/logout.json" >/dev/null; then
+    echo "logout_ok_false"
+    cat "$CFG/logout.json"
+    exit 1
+fi
 LOGGED_OUT=1
 
-sklavenitis auth status --json >"$CFG/status-after.json"
+echo "== post-logout status"
+sklavenitis auth status --json >"$CFG/status-after.json" || true
+echo "post_logout_authenticated=$(jq -r '.authenticated // "missing"' "$CFG/status-after.json" 2>/dev/null || echo missing)"
 jq -e '.authenticated == false' "$CFG/status-after.json" >/dev/null
 
 echo "account smoke ok"
