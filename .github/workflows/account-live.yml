@@ -32,6 +32,8 @@ jobs:
       - name: Install Playwright for the browser login
         if: env.SKLAVENITIS_EMAIL != '' && env.SKLAVENITIS_PASSWORD != ''
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libatomic1
           python -m pip install playwright
           python -m playwright install --with-deps chromium
       - name: Browser login and export the session
