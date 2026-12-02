@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   account:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.SKLAVENITIS_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       SKLAVENITIS_EMAIL: ${{ secrets.SKLAVENITIS_EMAIL }}

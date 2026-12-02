@@ -170,6 +170,13 @@ SKLAVENITIS_LIVE=1 pytest -m live        # real search and address lookup, read-
 
 The offline suite uses synthetic HTML fragments and a scripted session; no network, no account.
 
+GitHub-hosted runners are blocked by Sklavenitis' Akamai edge for authenticated/live traffic: the
+same commit passes locally but gets HTTP 403 from `ubuntu-latest`. Set the repository variable
+**`SKLAVENITIS_RUNNER`** to a self-hosted runner label (for example `self-hosted`) to run the two
+live workflows from a non-datacenter network. Without it they default to `ubuntu-latest` and the
+`live`/`account-live` jobs will fail at the 403 or browser login. The `tests` workflow is
+unaffected.
+
 Two scheduled workflows:
 
 - **`live.yml`** (05:30 UTC): the read-only live tests against the real search and address
