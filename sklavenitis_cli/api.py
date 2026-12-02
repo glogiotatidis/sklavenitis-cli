@@ -116,11 +116,14 @@ class Api:
         return bool(self.session.cookie(AUTH_COOKIE))
 
     def is_logged_in(self) -> bool:
-        # The account page can answer the first request with a 403 bot
-        # challenge; that response sets the cookie the retry needs.
-        r = self.session.get(BASE + "/account/", headers={"Referer": BASE + "/"})
+        # `/account/` redirects to the sign-in page even for a logged-in
+        # session. The order-history page is protected and is the authority.
+        # It can answer the first request with a 403 bot challenge; that
+        # response sets the cookie the retry needs.
+        url = BASE + "/account/istoriko-paraggelion/"
+        r = self.session.get(url, headers={"Referer": BASE + "/account/"})
         if r.status == 403:
-            r = self.session.get(BASE + "/account/", headers={"Referer": BASE + "/"})
+            r = self.session.get(url, headers={"Referer": BASE + "/account/"})
         final = (r.url or "").rstrip("/")
         if r.status != 200:
             return False

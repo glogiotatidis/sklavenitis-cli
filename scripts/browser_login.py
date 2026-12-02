@@ -2,8 +2,8 @@
 
 The site rejects the dependency-free CLI's direct login even with a reCAPTCHA
 token (the form is bound to the browser session). This helper submits the real
-form with Playwright's Chromium, verifies it reaches `/account/`, then writes the
-site cookies into the CLI's config directory, exactly like
+form with Playwright's Chromium, verifies it reaches the protected order-history
+page, then writes the site cookies into the CLI's config directory, exactly like
 `sklavenitis auth import`. A sign-in page after submit means the credentials are
 wrong, the account is unconfirmed/blocked, or the automated browser is rejected;
 it is not a header issue. It prints one boolean, never credentials, cookies, or
@@ -54,14 +54,11 @@ def main() -> int:
             pass
         if submitted:
             page.wait_for_timeout(1000)
-            # The sign-in page can carry an anonymous auth cookie, so the
-            # account page is the only authority on whether login succeeded.
+            # `/account/` redirects to sign-in even for a logged-in session.
+            # The protected order-history page is the authority.
             try:
-                page.goto(BASE + "account/", wait_until="commit", timeout=30_000)
-                try:
-                    page.wait_for_load_state("domcontentloaded", timeout=15_000)
-                except PlaywrightTimeoutError:
-                    pass
+                page.goto(BASE + "account/istoriko-paraggelion/",
+                          wait_until="domcontentloaded", timeout=30_000)
                 final = page.url
                 ok = ("/account/signin" not in final
                       and "/account/login" not in final

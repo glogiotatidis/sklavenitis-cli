@@ -193,10 +193,11 @@ fetches one order detail, so a broken order-history parser fails the daily run. 
 a warning when the secrets are absent. The script only adds an in-stock SKU that is **not already
 in the cart**, sets it to 2, then removes it, so the account's cart is restored. A trap removes the
 line and logs out even when a step fails. The browser step is authoritative: after submit it loads
-`/account/` and fails if it lands on `/account/signin*` or still shows `#login_form`. That means the
-`SKLAVENITIS_EMAIL`/`SKLAVENITIS_PASSWORD` secrets are wrong, the account is unconfirmed/blocked,
-or the site is rejecting the automated browser. Verify the same credentials in a normal browser;
-it is not a UA or header issue.
+the protected order-history page and fails if it lands on `/account/signin*` or still shows
+`#login_form`. (`/account/` itself redirects to sign-in even for a logged-in session; do not use it
+as the auth check.) A sign-in page means the `SKLAVENITIS_EMAIL`/`SKLAVENITIS_PASSWORD` secrets are
+wrong, the account is unconfirmed/blocked, or the site is rejecting the automated browser. Verify
+the same credentials in a normal browser; it is not a UA or header issue.
 
 ## Layout
 

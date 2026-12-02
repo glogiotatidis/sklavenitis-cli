@@ -207,6 +207,23 @@ def test_orders_requires_login(tmp_path, monkeypatch) -> None:
         client.orders()
 
 
+def test_auth_status_uses_the_protected_order_page(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    page = _http.Response(200, {"content-type": "text/html"}, "<html>orders</html>",
+                          api.ORDERS_URL)
+    client = client_with([page])
+    assert client.is_logged_in() is True
+    assert client.session.calls[0][1] == api.ORDERS_URL  # type: ignore[attr-defined]
+
+
+def test_auth_status_rejects_the_signin_page(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    page = _http.Response(200, {"content-type": "text/html"}, "<html>signin</html>",
+                          "https://www.sklavenitis.gr/account/signin-register/")
+    client = client_with([page])
+    assert client.is_logged_in() is False
+
+
 def test_login_posts_the_site_form(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
     login_html = '<form id="Login"><input name="__RequestVerificationToken" type="hidden" value="tok" /></form>'
