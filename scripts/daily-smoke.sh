@@ -120,7 +120,7 @@ LOGGED_OUT=1
 
 echo "== post-logout status"
 sklavenitis auth status --json >"$CFG/status-after.json" || true
-echo "post_logout_authenticated=$(jq -r '.authenticated // "missing"' "$CFG/status-after.json" 2>/dev/null || echo missing)"
+echo "post_logout_authenticated=$(jq -r '.authenticated' "$CFG/status-after.json" 2>/dev/null || echo missing)"
 jq -e '.authenticated == false' "$CFG/status-after.json" >/dev/null
 
 echo "account smoke ok"
