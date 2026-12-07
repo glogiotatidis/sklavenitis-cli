@@ -317,6 +317,7 @@ class Api:
         target = (target or "").strip()
         if not target:
             raise ApiError("an order number or detail URL is required")
+        bare = "/" not in target and "?" not in target and not target.startswith("http")
         if target.startswith("http://") or target.startswith("https://"):
             url = target
         elif "?" in target or "/" in target:
@@ -327,16 +328,22 @@ class Api:
         self._require_account_page(r)
         final = r.url or ""
         order = parse.parse_order_detail(r.text)
-        bare = "/" not in target and "?" not in target and not target.startswith("http")
-        if bare and str(order.get("number") or "") != target:
-            # The query URL can land on the order list; use its detail link.
-            for entry in self.orders(limit=50).get("orders", []):
-                if str(entry.get("number")) == target and entry.get("detail_url"):
-                    r = self.session.get(entry["detail_url"], headers={"Referer": ORDERS_URL})
-                    self._require_account_page(r)
-                    final = r.url or ""
-                    order = parse.parse_order_detail(r.text)
-                    break
+        if bare and parse.RECENT_ORDERS_TABLE.search(r.text):
+            # The query form landed on the list page; use the row's detail
+            # link when it has one, otherwise return the list row itself.
+            rows = parse.parse_orders(r.text)
+            row = next((item for item in rows
+                        if str(item.get("number")) == target), None)
+            if row is None:
+                row = next((item for item in self.orders(limit=50).get("orders", [])
+                            if str(item.get("number")) == target), None)
+            detail_url = str((row or {}).get("detail_url") or "")
+            if (detail_url.startswith(("http://", "https://"))
+                    and "/account/" in detail_url and not detail_url.endswith("#")):
+                r = self.session.get(detail_url, headers={"Referer": ORDERS_URL})
+                self._require_account_page(r)
+                final = r.url or ""
+                order = parse.parse_order_detail(r.text)
         if not order.get("number") and not order.get("items"):
             raise ApiError(f"no order found for {target!r}")
         if not order.get("number") and bare:
@@ -663,7 +670,10 @@ class Api:
     def _prepare_delivery(self, address: Optional[dict[str, Any]],
                           selected: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
         method = self._dpf_submit("MethodModel", {"MethodModel.Method": "Deliver"})
-        if method.get("ActiveSection") == "SavedAddressModel":
+        if method.get("IsComplete") or method.get("ActiveSection") == "TimeslotModel":
+            # A previous delivery command already completed the address step.
+            result = method
+        elif method.get("ActiveSection") == "SavedAddressModel":
             context = self._context(ADDRESS_CONTEXT_URL)
             result = self._advance_saved_address(context)
         elif address:

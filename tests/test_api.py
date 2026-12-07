@@ -162,6 +162,27 @@ def test_authenticated_add_applies_a_saved_address(tmp_path, monkeypatch) -> Non
     assert calls[6][2] == {"TimeslotModel.SlotKey": "Local_4_20261128_07:00_09:00"}
 
 
+def test_add_reuses_a_completed_address_step(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    client = client_with([
+        made({"Addresses": [], "TimeSlot": {"IsValid": False}}),
+        made({"Success": True, "ActiveSection": "TimeslotModel"}),
+        made({"TimeslotModel": TIMESLOT_HTML}),
+        made({"Success": True, "IsComplete": True}),
+        made(delivery_context()),
+        made([{"SKU": "111111", "Quantity": 1}]),
+        made({"Items": {"111111": {"Quantity": 1.0}}}),
+    ])
+    data = client.add("111111", 1, address=ADDRESS)
+    assert data["quantity"] == 1.0
+    calls = client.session.calls  # type: ignore[attr-defined]
+    assert not any(
+        isinstance(form, dict) and any("AddressModel" in key for key in form)
+        for _method, _url, form, _kwargs in calls
+    )
+    assert calls[3][2] == {"TimeslotModel.SlotKey": "Local_4_20261128_07:00_09:00"}
+
+
 def test_authenticated_add_refuses_a_stale_session(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
     login = html("<html>login</html>",
@@ -302,15 +323,29 @@ def test_orders_paginates(tmp_path, monkeypatch) -> None:
     assert "pg=2" in client.session.calls[1][1]  # type: ignore[attr-defined]
 
 
-def test_order_detail_fetches_by_number(tmp_path, monkeypatch) -> None:
+def test_order_detail_uses_the_list_detail_link(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    detail = html(ORDER_DETAIL, url=api.ORDERS_URL + "?OrderNumber=AAAAAAAAAAAA")
-    client = client_with([detail])
+    listing = html(ORDER_TABLE_ONE,
+                   url=api.ORDERS_URL + "?OrderNumber=AAAAAAAAAAAA")
+    detail = html(ORDER_DETAIL,
+                  url="https://www.sklavenitis.gr/account/my-orders/AAAAAAAAAAAA/")
+    client = client_with([listing, detail])
     data = client.order("AAAAAAAAAAAA")
     assert data["order"]["number"] == "AAAAAAAAAAAA"
     assert data["order"]["items"][0]["name"] == "TEST ONE"
     assert data["order"]["items"][0]["line_total"] == 1.89
     assert data["order"]["items"][0]["unit_price"] == 1.89
+    calls = client.session.calls  # type: ignore[attr-defined]
+    assert "OrderNumber=AAAAAAAAAAAA" in calls[0][1]
+    assert calls[1][1].endswith("/account/my-orders/AAAAAAAAAAAA/")
+
+
+def test_order_detail_direct_url(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    detail = html(ORDER_DETAIL, url=api.ORDERS_URL + "?OrderNumber=AAAAAAAAAAAA")
+    client = client_with([detail])
+    data = client.order("AAAAAAAAAAAA")
+    assert data["order"]["number"] == "AAAAAAAAAAAA"
     assert "OrderNumber=AAAAAAAAAAAA" in client.session.calls[0][1]  # type: ignore[attr-defined]
 
 
