@@ -307,3 +307,146 @@ def test_greek_number() -> None:
     assert parse.greek_number("1.234,56 €") == 1234.56
     assert parse.greek_number("1,89") == 1.89
     assert parse.greek_number("—") is None
+
+
+# Markup copied from the 2026 eDelivery site: the list links to
+# ``order-details/?orderNumber=`` with a two-digit year, and the detail page
+# carries an orderSum header, a JSON blob with a bare "Total" and the same
+# basket grid twice.
+LIVE_RECENT_ORDERS_PAGE = """
+<table class="recentOrders" aria-label="Πρόσφατες παραγγελίες">
+  <thead><tr><th>Κωδ. παραγγελίας</th><th>Κατάσταση</th><th>Αξία</th>
+    <th>Υπηρεσία</th><th>Διεύθυνση</th><th>Χρόνος</th><th>Επιλογές</th></tr></thead>
+  <tbody>
+    <tr class="recentOrders__row recentOrders__row--delivered" data-ordernumber="CBFE4FA4B02B">
+      <td><a href="/account/my-orders/order-details/?orderNumber=CBFE4FA4B02B" class="link link--md">CBFE4FA4B02B</a></td>
+      <td><span class="recentOrders__status">Παραδόθηκε</span></td>
+      <td><strong>114,00€</strong></td>
+      <td><strong>Παράδοση</strong></td>
+      <td>Σύμης 4, Μελίσσια</td>
+      <td>17/11/26, 14:00-16:00</td>
+      <td><a href="#" class="button repeatOrder">Επανάληψη</a></td>
+    </tr>
+  </tbody>
+</table>
+"""
+
+LIVE_ORDER_DETAIL_PAGE = """
+<table class="orderSum" aria-label="Στοιχεία παραγγελίας"><tbody>
+  <tr class="orderSum__row"><th class="orderSum__label">Κωδ. παραγγελίας</th>
+    <td><span class="">CBFE4FA4B02B</span>
+        <span class="orderStatus orderStatus--success">Παραδόθηκε</span></td></tr>
+  <tr class="orderSum__row"><th class="orderSum__label">Χρόνος Παράδοσης</th>
+    <td>Τρίτη 17 Νοεμβρίου 2026 14:00</td></tr>
+</tbody></table>
+<script>var cart = {"Total":"0,00€"};</script>
+<div class="basketTable basketTable--orderHistory" role="table">
+  <div class="basketTable__row basketTable__row--head" role="rowheader">
+    <div class="basketTable__cell basketTable__cell--product" role="columnheader">ΠΡΟΪΟΝ (2)</div>
+    <div class="basketTable__cell basketTable__cell--price" role="columnheader">Αξία</div>
+    <div class="basketTable__cell basketTable__cell--quant" role="columnheader">ΠΟΣΟΤΗΤΑ</div>
+  </div>
+  <div class="basketTable__body" role="rowgroup">
+    <div class="basketTable__row" role="row">
+      <div class="basketTable__cell basketTable__cell--product" role="cell">
+        <div class="product extras-container">
+          <div class="product__code">1646284</div>
+          <a href="/p/pom-pon-1646284/" class="product__title">POM PON Δίσκοι Ντεμακιγιάζ 100τεμ</a>
+          <div data-plugin-cartbuttoncontainer='{"Disabled":false,"SKU":"1646284"}'></div>
+        </div>
+      </div>
+      <div class="basketTable__cell basketTable__cell--price" role="cell">
+        <div class="priceContainer"><div class="priceContainer__price">1,23<span class="currency">€</span></div></div>
+      </div>
+      <div class="basketTable__cell basketTable__cell--quant" role="cell">
+        <div class="quantity"><span class="quantity__value">1</span><span class="quantity__unit">τεμ.</span></div>
+      </div>
+    </div>
+    <div class="basketTable__row" role="row">
+      <div class="basketTable__cell basketTable__cell--product" role="cell">
+        <div class="product extras-container">
+          <div class="product__code">1274076</div>
+          <a href="/p/elite-1274076/" class="product__title">ELITE Φρυγανιά Σίτου 180g</a>
+          <div data-plugin-cartbuttoncontainer='{"Disabled":false,"SKU":"1274076"}'></div>
+        </div>
+      </div>
+      <div class="basketTable__cell basketTable__cell--price" role="cell">
+        <div class="priceContainer"><div class="priceContainer__price">1,05<span class="currency">€</span></div></div>
+      </div>
+      <div class="basketTable__cell basketTable__cell--quant" role="cell">
+        <div class="quantity"><span class="quantity__value">2</span><span class="quantity__unit">τεμ.</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="basketTable basketTable--orderHistory" role="table">
+  <div class="basketTable__body" role="rowgroup">
+    <div class="basketTable__row" role="row">
+      <div class="basketTable__cell basketTable__cell--product" role="cell">
+        <div class="product extras-container">
+          <div class="product__code">1646284</div>
+          <a href="/p/pom-pon-1646284/" class="product__title">POM PON Δίσκοι Ντεμακιγιάζ 100τεμ</a>
+          <div data-plugin-cartbuttoncontainer='{"Disabled":false,"SKU":"1646284"}'></div>
+        </div>
+      </div>
+      <div class="basketTable__cell basketTable__cell--price" role="cell">
+        <div class="priceContainer"><div class="priceContainer__price">1,23<span class="currency">€</span></div></div>
+      </div>
+      <div class="basketTable__cell basketTable__cell--quant" role="cell">
+        <div class="quantity"><span class="quantity__value">1</span><span class="quantity__unit">τεμ.</span></div>
+      </div>
+    </div>
+    <div class="basketTable__row" role="row">
+      <div class="basketTable__cell basketTable__cell--product" role="cell">
+        <div class="product extras-container">
+          <div class="product__code">1274076</div>
+          <a href="/p/elite-1274076/" class="product__title">ELITE Φρυγανιά Σίτου 180g</a>
+          <div data-plugin-cartbuttoncontainer='{"Disabled":false,"SKU":"1274076"}'></div>
+        </div>
+      </div>
+      <div class="basketTable__cell basketTable__cell--price" role="cell">
+        <div class="priceContainer"><div class="priceContainer__price">1,05<span class="currency">€</span></div></div>
+      </div>
+      <div class="basketTable__cell basketTable__cell--quant" role="cell">
+        <div class="quantity"><span class="quantity__value">2</span><span class="quantity__unit">τεμ.</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+<table class="orderSum orderSum--totals"><tbody>
+  <tr><td>Χρέωση Διαλογής &amp; Αποστολής</td><td>1,00 €</td></tr>
+  <tr><td>Σύνολο Παραγγελίας</td><td>114,00<span class="currency">€</span></td></tr>
+</tbody></table>
+"""
+
+
+def test_recent_orders_detail_link_resolves_to_the_order_number() -> None:
+    orders = parse.parse_orders(LIVE_RECENT_ORDERS_PAGE)
+    assert len(orders) == 1
+    order = orders[0]
+    assert order["number"] == "CBFE4FA4B02B"
+    assert order["date"] == "17/11/26, 14:00-16:00"
+    assert order["total"] == "114,00 €"
+    assert order["status"] == "Παραδόθηκε"
+    assert order["detail_url"].endswith("orderNumber=CBFE4FA4B02B")
+
+
+def test_order_detail_header_ignores_embedded_totals() -> None:
+    order = parse.parse_order_detail(LIVE_ORDER_DETAIL_PAGE)
+    assert order["number"] == "CBFE4FA4B02B"
+    assert order["date"] == "17 Νοεμβρίου 2026"
+    assert order["total"] == "114,00 €"
+    assert order["status"] == "Παραδόθηκε"
+
+
+def test_order_detail_items_come_from_their_own_cells() -> None:
+    order = parse.parse_order_detail(LIVE_ORDER_DETAIL_PAGE)
+    assert [item["sku"] for item in order["items"]] == ["1646284", "1274076"]
+    first, second = order["items"]
+    # "100τεμ" in the name is not the quantity.
+    assert first["quantity"] == 1
+    assert first["line_total"] == 1.23
+    assert second["quantity"] == 2
+    # The last row must not swallow the order total that follows the grid.
+    assert second["line_total"] == 1.05
+    assert second["unit_price"] == 0.53

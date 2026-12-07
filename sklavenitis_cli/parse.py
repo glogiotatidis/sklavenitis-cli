@@ -49,16 +49,26 @@ VIEW_ORDER_LINK = re.compile(
     r"""<a\b[^>]*\bclass\s*=\s*["'][^"']*\bview-order\b[^"']*["'][^>]*>""",
     re.S | re.I,
 )
-ORDER_URL_ID = re.compile(r"(?:OrderNumber=|/my-orders/)([A-Za-z0-9-]{4,})", re.I)
+# Prefer the query parameter: a detail link is
+# ``/account/my-orders/order-details/?orderNumber=<id>``, so a path-first
+# alternation captures "order-details" instead of the id.
+ORDER_URL_ID = re.compile(r"OrderNumber=([A-Za-z0-9-]{4,})", re.I)
+ORDER_PATH_ID = re.compile(r"/my-orders/([A-Za-z0-9-]{4,})/?", re.I)
+ORDER_PATH_SEGMENTS = {"order-details", "orders", "my-orders"}
 ORDER_NUMBER = re.compile(
-    r"""(?:Αρ\.?\s*Παραγγελίας|Αριθμός\s*Παραγγελίας|Order\s*(?:Number|No\.?))
+    r"""(?:Αρ\.?\s*Παραγγελίας|Αριθμός\s*Παραγγελίας|Κωδ\.?\s*[Ππ]αραγγελίας
+        |Order\s*(?:Number|No\.?))
         \s*[:#]?\s*([A-Z0-9][A-Z0-9-]{5,})""",
     re.I | re.X,
 )
 ORDER_NUMBER_QS = re.compile(r"OrderNumber=([A-Za-z0-9-]{4,})", re.I)
+# Greek month names carry accents (Νοεμβρίου, Μαΐου), so a plain α-ω class
+# misses them; \w minus digits/underscore covers every letter.
 ORDER_DATE = re.compile(
-    r"\b(?:\d{1,2}/\d{1,2}/\d{4}(?:[,\s]+\d{1,2}:\d{2})?"
-    r"|\d{1,2}\s+[Α-Ωα-ω]+\s+\d{4})\b"
+    r"\b(?:\d{1,2}/\d{1,2}/(?:\d{2}|\d{4})"
+    r"(?:[,\s]+\d{1,2}:\d{2}(?:\s*-\s*\d{1,2}:\d{2})?)?"
+    r"|\d{1,2}\s+[^\W\d_]+(?:\s+[^\W\d_]+)?\s+(?:\d{2}|\d{4}))\b",
+    re.UNICODE,
 )
 ORDER_TOTAL = re.compile(
     r"(?:Σύνολο(?:\s*Παραγγελίας)?|Total)[^0-9]{0,40}(\d+[.,]\d{2})\s*€",
@@ -306,9 +316,14 @@ def _order_date(block: str, body: str) -> Optional[str]:
 
 
 def _order_total(block: str, body: str) -> Optional[str]:
-    m = ORDER_TOTAL.search(body)
-    if m:
-        return m.group(1) + " €"
+    matches = list(ORDER_TOTAL.finditer(body))
+    # The page also embeds JSON blobs with a bare "Total": prefer the labelled
+    # order total ("Σύνολο Παραγγελίας") over any generic match.
+    for m in matches:
+        if "Παραγγελίας" in m.group(0):
+            return m.group(1) + " €"
+    if matches:
+        return matches[-1].group(1) + " €"
     value = _first_class_text(block, r"\bprice\b")
     m = re.search(r"(\d+[.,]\d{2})\s*€", value)
     if m:
@@ -423,8 +438,8 @@ def _recent_order_rows(page: str) -> list[dict[str, Any]]:
                     href = a.group(1)
             number = None
             if href:
-                m = ORDER_URL_ID.search(href)
-                if m:
+                m = ORDER_URL_ID.search(href) or ORDER_PATH_ID.search(href)
+                if m and m.group(1).lower() not in ORDER_PATH_SEGMENTS:
                     number = m.group(1)
             if not number:
                 for a in re.finditer(r"<a\b[^>]*>(.*?)</a>", body, re.S | re.I):
@@ -457,6 +472,7 @@ def _recent_order_rows(page: str) -> list[dict[str, Any]]:
 def _order_history_items(page: str) -> list[dict[str, Any]]:
     """Product rows on the current order-detail page."""
     items: list[dict[str, Any]] = []
+    seen: set[tuple[Any, Any]] = set()
     for block in _product_blocks(page):
         name, url = _product_name(block)
         if not name:
@@ -467,6 +483,12 @@ def _order_history_items(page: str) -> list[dict[str, Any]]:
             m = re.search(r"(\d{5,})/?$", url)
             if m:
                 sku = m.group(1)
+        # The redesigned detail page renders each line twice (desktop table and
+        # a mobile list), so the same tile appears in two consecutive blocks.
+        key = (sku or name, name)
+        if key in seen:
+            continue
+        seen.add(key)
         body = text(block)
         quantity = None
         m = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:τεμ|τμχ|κιλ|γρ|kg|gr)\b", body, re.I)
@@ -492,14 +514,86 @@ def _order_history_items(page: str) -> list[dict[str, Any]]:
     return items
 
 
+BASKET_ROW = re.compile(
+    r"""<div\b[^>]*\bclass\s*=\s*"([^"]*\bbasketTable__row\b[^"]*)"[^>]*>""", re.I
+)
+BASKET_CELL = re.compile(
+    r"""<div\b[^>]*\bclass\s*=\s*"([^"]*\bbasketTable__cell--([\w-]+)\b[^"]*)"[^>]*>""",
+    re.I,
+)
+
+
+def _basket_cells(chunk: str) -> dict[str, str]:
+    """Slice one ``basketTable__row`` into cells keyed by their cell suffix."""
+    marks = list(BASKET_CELL.finditer(chunk))
+    cells: dict[str, str] = {}
+    for index, mark in enumerate(marks):
+        end = marks[index + 1].start() if index + 1 < len(marks) else len(chunk)
+        cells.setdefault(mark.group(2).lower(), chunk[mark.end():end])
+    return cells
+
+
+def _basket_table_items(page: str) -> list[dict[str, Any]]:
+    """Order lines from the ``basketTable--orderHistory`` grid.
+
+    Each cell is read on its own: scanning the whole row lets a product name
+    like "Δίσκοι ... 100τεμ" become the quantity, and the last row runs to the
+    end of the document where the order total sits.
+    """
+    starts = list(BASKET_ROW.finditer(page))
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, mark in enumerate(starts):
+        if "row--head" in mark.group(1):
+            continue
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(page)
+        cells = _basket_cells(page[mark.end():end])
+        product = cells.get("product") or ""
+        name, url = _product_name(product)
+        if not name:
+            continue
+        plugin = _json_attr(product, "data-plugin-cartbuttoncontainer")
+        sku = str(plugin.get("SKU") or "")
+        if not sku:
+            m = re.search(r"(\d{5,})", _first_class_text(product, r"product__code"))
+            if m:
+                sku = m.group(1)
+        if not sku and url:
+            m = re.search(r"(\d{5,})/?$", url)
+            if m:
+                sku = m.group(1)
+        # The page renders the same grid twice (desktop and mobile).
+        key = sku or name
+        if key in seen:
+            continue
+        seen.add(key)
+        quantity_txt = _first_class_text(cells.get("quant") or "", r"quantity__value|quantinyNo")
+        quantity = greek_number(quantity_txt) if quantity_txt else None
+        price_txt = _cell_total(cells.get("price") or "")
+        line_total = greek_number(price_txt) if price_txt else None
+        unit_price = _cart_price(product)
+        if unit_price is None and line_total is not None and quantity:
+            unit_price = round(line_total / quantity, 2)
+        items.append({
+            "name": name,
+            "sku": sku,
+            "quantity": quantity,
+            "price": price_txt,
+            "line_total": line_total,
+            "unit_price": unit_price if unit_price is not None else line_total,
+        })
+    return items
+
+
 def parse_order_detail(page: str) -> dict[str, Any]:
     """One order page: the header plus its product rows."""
     header = parse_orders(page)
-    order = header[0] if header else {
+    order: dict[str, Any] = header[0] if header else {
         "number": None, "date": None, "total": None, "status": None,
     }
-    items: list[dict[str, Any]] = []
-    for m in ORDER_ITEM_ROW.finditer(page):
+    items: list[dict[str, Any]] = _basket_table_items(page)
+    # Older markup: one <tr class="product ..."> per line.
+    for m in (ORDER_ITEM_ROW.finditer(page) if not items else ()):
         row = m.group(1)
         link = re.search(
             r"""<h4\b[^>]*\bclass\s*=\s*["'][^"']*horizontal-products__title[^"']*["'][^>]*>
@@ -549,9 +643,10 @@ def parse_order_detail(page: str) -> dict[str, Any]:
         if m:
             order["date"] = m.group(0)
     if not order.get("total"):
-        m = ORDER_TOTAL.search(body)
-        if m:
-            order["total"] = m.group(1) + " €"
+        matches = list(ORDER_TOTAL.finditer(body))
+        labelled = next((x for x in matches if "Παραγγελίας" in x.group(0)), None)
+        if labelled or matches:
+            order["total"] = (labelled or matches[-1]).group(1) + " €"
         else:
             amounts = re.findall(r"(\d+[.,]\d{2})\s*€", body)
             if amounts:
