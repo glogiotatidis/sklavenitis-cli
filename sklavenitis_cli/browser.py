@@ -1,4 +1,4 @@
-"""Optional browser login for reCAPTCHA-protected sign-in.
+"""Optional browser login for the site's asynchronous sign-in form.
 
 Playwright is imported lazily: the core CLI still has no runtime dependencies.
 The flow submits the real sign-in form, verifies the protected order-history
@@ -35,29 +35,33 @@ def browser_login(email: str, password: str, *, headless: bool = False) -> dict:
             )
             context = browser.new_context(user_agent=UA, locale="el-GR")
             page = context.new_page()
-            page.goto(BASE + "/account/signin-register/",
+            page.goto(BASE + "/account/login/",
                       wait_until="domcontentloaded", timeout=60_000)
-            page.wait_for_selector("#login_form", state="visible", timeout=30_000)
+            page.wait_for_selector("form.login-panel__form", state="visible", timeout=30_000)
             page.fill("#Email", email)
             page.fill("#Password", password)
             submitted = False
             try:
                 with page.expect_response(
-                    lambda response: "LoginUserFlow" in response.url, timeout=30_000
+                    lambda response: "AccountLogin" in response.url, timeout=30_000
                 ):
-                    page.evaluate("document.querySelector('#Login').requestSubmit()")
+                    page.evaluate(
+                        "document.querySelector('form.login-panel__form').requestSubmit()")
                 submitted = True
             except PlaywrightTimeoutError:
                 pass
             if submitted:
-                page.wait_for_timeout(1000)
+                try:
+                    page.wait_for_load_state("networkidle", timeout=10_000)
+                except PlaywrightTimeoutError:
+                    pass
                 # `/account/` redirects to sign-in even for a logged-in
                 # session. The protected order-history page is the authority.
-                page.goto(BASE + "/account/istoriko-paraggelion/",
+                page.goto(BASE + "/account/my-orders/",
                           wait_until="domcontentloaded", timeout=30_000)
                 final_path = urlsplit(page.url).path.rstrip("/")
-                ok = (final_path == "/account/istoriko-paraggelion"
-                      and page.locator("#login_form").count() == 0)
+                ok = (final_path == "/account/my-orders"
+                      and page.locator("form.login-panel__form").count() == 0)
                 cookies = context.cookies()
             browser.close()
     except AuthError:

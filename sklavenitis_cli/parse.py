@@ -19,10 +19,6 @@ PRODUCT_TAG = re.compile(
     r"""<div\b[^>]*\bclass\s*=\s*["'](?:[^"']*\s)?product(?:\s[^"']*)?["'][^>]*>""",
     re.S | re.I,
 )
-SLOT_TAG = re.compile(
-    r"""<div\b[^>]*\bclass\s*=\s*["'][^"']*\bdate__hour\b[^"']*["'][^>]*>""",
-    re.S | re.I,
-)
 ORDER_HEADER = re.compile(
     r"""<[a-z0-9]+\b[^>]*\bclass\s*=\s*["'][^"']*\border-header\b[^"']*["'][^>]*>""",
     re.S | re.I,
@@ -45,6 +41,15 @@ ORDER_ITEM_ROW = re.compile(
     r"""<tr\b[^>]*\bclass\s*=\s*["'][^"']*\bproduct\b[^"']*["'][^>]*>(.*?)</tr>""",
     re.S | re.I,
 )
+RECENT_ORDERS_TABLE = re.compile(
+    r"""<table\b[^>]*\bclass\s*=\s*["'][^"']*\brecentOrders\b[^"']*["'][^>]*>(.*?)</table>""",
+    re.S | re.I,
+)
+VIEW_ORDER_LINK = re.compile(
+    r"""<a\b[^>]*\bclass\s*=\s*["'][^"']*\bview-order\b[^"']*["'][^>]*>""",
+    re.S | re.I,
+)
+ORDER_URL_ID = re.compile(r"(?:OrderNumber=|/my-orders/)([A-Za-z0-9-]{4,})", re.I)
 ORDER_NUMBER = re.compile(
     r"""(?:Αρ\.?\s*Παραγγελίας|Αριθμός\s*Παραγγελίας|Order\s*(?:Number|No\.?))
         \s*[:#]?\s*([A-Z0-9][A-Z0-9-]{5,})""",
@@ -60,14 +65,9 @@ ORDER_TOTAL = re.compile(
     re.I,
 )
 KNOWN_STATUSES = re.compile(
-    r"(Ολοκληρώθηκε|Παραδόθηκε|Σε εξέλιξη|Υπό επεξεργασία|Ακυρώθηκε|Απέσταλται)",
+    r"(Ολοκληρώθηκε|Παραδόθηκε|Σε εξέλιξη|Υπό επεξεργασία|Σε προετοιμασία|Ακυρώθηκε|Απέσταλται)",
     re.I,
 )
-TOKEN_INPUT = re.compile(
-    r"""<input\b[^>]*\bname\s*=\s*["']__RequestVerificationToken["'][^>]*>""",
-    re.S | re.I,
-)
-HIDDEN_INPUT = re.compile(r"""<input\b[^>]*>""", re.S | re.I)
 
 
 def attr(tag: str, name: str) -> Optional[str]:
@@ -106,26 +106,6 @@ def greek_number(value: str) -> Optional[float]:
         return None
 
 
-def form_token(page: str) -> Optional[str]:
-    for m in TOKEN_INPUT.finditer(page):
-        value = attr(m.group(0), "value")
-        if value:
-            return value
-    return None
-
-
-def hidden_inputs(page: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for m in HIDDEN_INPUT.finditer(page):
-        tag = m.group(0)
-        if (attr(tag, "type") or "").lower() != "hidden":
-            continue
-        name = attr(tag, "name")
-        if name:
-            out[name] = attr(tag, "value") or ""
-    return out
-
-
 def _json_attr(tag: str, name: str) -> dict[str, Any]:
     raw = attr(tag, name)
     if not raw:
@@ -135,24 +115,6 @@ def _json_attr(tag: str, name: str) -> dict[str, Any]:
         return data if isinstance(data, dict) else {}
     except ValueError:
         return {}
-
-
-# ------------------------------------------------------------------ form kinds
-
-def is_login_form(page: str) -> bool:
-    return 'id="Login"' in page or "id='Login'" in page
-
-
-def is_address_form(page: str) -> bool:
-    return 'data-role-addressform="ZipCode"' in page or "data-role-addressform='ZipCode'" in page
-
-
-def is_slot_form(page: str) -> bool:
-    return "promptslotselection" in page or "date__hour" in page
-
-
-def is_cart_result(data: Any) -> bool:
-    return isinstance(data, dict) and "UpdateCart" in data
 
 
 # --------------------------------------------------------------------- search
@@ -171,97 +133,123 @@ def _product_url(href: Optional[str]) -> Optional[str]:
 
 
 def _product_name(block: str) -> tuple[str, Optional[str]]:
-    m = re.search(
-        r"""<h4\b[^>]*\bclass\s*=\s*["'][^"']*product__title[^"']*["'][^>]*>\s*
-            <a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""",
-        block, re.S | re.I | re.X,
-    )
+    # Current tiles put the title class and the href on the anchor itself.
+    for m in re.finditer(
+        r"""<a\b[^>]*\bclass\s*=\s*["'][^"']*\bproduct__title\b[^"']*["'][^>]*>(.*?)</a>""",
+        block, re.S | re.I,
+    ):
+        name = text(m.group(1))
+        if name:
+            return name, _product_url(attr(m.group(0), "href"))
+    # Older tiles wrap the anchor in an h4 or div carrying the class.
+    for m in re.finditer(
+        r"""<(\w+)\b[^>]*\bclass\s*=\s*["'][^"']*\bproduct__title\b[^"']*["'][^>]*>(.*?)</\1>""",
+        block, re.S | re.I,
+    ):
+        inner = m.group(2)
+        a = re.search(r"""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""",
+                      inner, re.S | re.I)
+        if not a:
+            continue
+        name = text(a.group(2))
+        if name:
+            return name, _product_url(a.group(1))
+    return "", None
+
+
+def _product_price(block: str) -> Optional[float]:
+    m = re.search(r"""\bdata-price\s*=\s*["']([^"']+)["']""", block, re.I)
     if m:
-        return text(m.group(2)), _product_url(m.group(1))
+        value = greek_number(m.group(1))
+        if value is not None:
+            return value
     m = re.search(
-        r"""<h4\b[^>]*\bclass\s*=\s*["'][^"']*product__title[^"']*["'][^>]*>(.*?)</h4>""",
+        r"""<div\b[^>]*\bclass\s*=\s*["'][^"']*\bprice\b[^"']*["'][^>]*>(.*?)</div>""",
         block, re.S | re.I,
     )
-    return (text(m.group(1)) if m else ""), None
+    return greek_number(text(m.group(1))) if m else None
 
 
 def parse_search(page: str) -> dict[str, Any]:
     products: list[dict[str, Any]] = []
     for block in _product_blocks(page):
-        tag_end = block.find(">")
-        tag = block[: tag_end + 1] if tag_end != -1 else block
-        item = _json_attr(tag, "data-item")
-        plugin = _json_attr(tag, "data-plugin-product")
-        if not item.get("ProductSKU") and not plugin.get("sku"):
+        plugin = _json_attr(block, "data-plugin-cartbuttoncontainer")
+        item = _json_attr(block, "data-item")
+        sku = str(plugin.get("SKU") or item.get("ProductSKU") or "")
+        if not sku:
+            m = re.search(r"""\bdata-sku\s*=\s*["'](\d{5,})["']""", block)
+            if m:
+                sku = m.group(1)
+        if not sku:
             continue
         name, url = _product_name(block)
-        price = None
-        m = re.search(r"""\bdata-price\s*=\s*["']([^"']+)["']""", block, re.I)
-        if m:
-            price = greek_number(m.group(1))
-        if price is None:
-            m = re.search(
-                r"""<div\b[^>]*\bclass\s*=\s*["'][^"']*\bprice\b[^"']*["'][^>]*>(.*?)</div>""",
-                block, re.S | re.I,
-            )
-            if m:
-                price = greek_number(text(m.group(1)))
-        stock = plugin.get("stock") or {}
         products.append({
-            "sku": str(item.get("ProductSKU") or plugin.get("sku")),
+            "sku": sku,
             "product_id": item.get("ProductID"),
             "name": name,
-            "price": price,
-            "unit": plugin.get("unitDisplay"),
-            "step": plugin.get("step"),
-            "max_quantity": plugin.get("maximum"),
-            "available": stock.get("available"),
-            "not_buyable": bool(plugin.get("notBuyable")) or bool(plugin.get("notExists")),
+            "price": _product_price(block),
+            "unit": plugin.get("Unit"),
+            "step": plugin.get("Quantity") or 1,
+            "max_quantity": plugin.get("MaxSellableQuantity"),
+            "available": plugin.get("RemainingStock"),
+            "not_buyable": bool(plugin.get("Disabled")),
             "url": url,
         })
 
     total = len(products)
-    m = re.search(r"(\d+)\s*από\s*τα\s*(\d+)", page)
+    m = re.search(
+        r"""<span\b[^>]*\bclass\s*=\s*["'][^"']*\bremain\b[^"']*["'][^>]*>\s*(\d+)""",
+        page, re.S | re.I)
     if m:
-        total = int(m.group(2))
+        total = int(m.group(1))
+    else:
+        m = re.search(r"(\d+)\s*από(?:\s*τα)?\s*(\d+)\s*προϊόντα", page)
+        if m:
+            total = int(m.group(2))
     return {"count": len(products), "total": total, "products": products}
 
 
 # ------------------------------------------------------------------------ cart
 
-def _cart_quantity(block: str) -> float:
+CART_ROW = re.compile(
+    r"""<div\b[^>]*\bclass\s*=\s*["'][^"']*\bbasketTable__row\b[^"']*["'][^>]*>""",
+    re.S | re.I,
+)
+
+
+def _cart_price(block: str) -> Optional[float]:
     m = re.search(
-        r"""<span\b[^>]*\bclass\s*=\s*["'][^"']*\bquantityNumber\b[^"']*["'][^>]*>
-            \s*([\d.,]+)""",
-        block, re.S | re.I | re.X,
+        r"""<div\b[^>]*\bclass\s*=\s*["']priceContainer__price["'][^>]*>(.*?)</div>""",
+        block, re.S | re.I,
     )
     if m:
-        return greek_number(m.group(1)) or 0.0
-    return 0.0
+        value = greek_number(text(m.group(1)))
+        if value is not None:
+            return value
+    m = re.search(r"""\bdata-price\s*=\s*["']([^"']+)["']""", block, re.I)
+    return greek_number(m.group(1)) if m else None
 
 
 def parse_cart_items(page: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for block in _product_blocks(page):
-        tag_end = block.find(">")
-        tag = block[: tag_end + 1] if tag_end != -1 else block
-        item = _json_attr(tag, "data-item")
-        sku = item.get("ProductSKU")
+    starts = [m.start() for m in CART_ROW.finditer(page)]
+    for a, b in zip(starts, starts[1:] + [len(page)]):
+        block = page[a:b]
+        plugin = _json_attr(block, "data-plugin-cartbuttoncontainer")
+        item = _json_attr(block, "data-item")
+        sku = str(plugin.get("SKU") or item.get("ProductSKU") or "")
         if not sku:
             continue
-        if "quantityNumber" not in block and "remove-cart-item" not in block:
-            continue
         name, url = _product_name(block)
-        m = re.search(r"""\bdata-price\s*=\s*["']([^"']+)["']""", block, re.I)
-        unit_price = greek_number(m.group(1)) if m else None
-        quantity = _cart_quantity(block)
+        # The server renders the line total in the price cell; the quantity
+        # and unit price live in the client context, filled in by the API.
         items.append({
-            "sku": str(sku),
+            "sku": sku,
             "product_id": item.get("ProductID"),
             "name": name,
-            "quantity": quantity,
-            "unit_price": unit_price,
-            "line_total": round(unit_price * quantity, 2) if unit_price is not None else None,
+            "quantity": None,
+            "unit_price": None,
+            "line_total": _cart_price(block),
             "url": url,
         })
     return items
@@ -416,6 +404,94 @@ def _order_table_rows(page: str) -> list[dict[str, Any]]:
     return orders
 
 
+def _recent_order_rows(page: str) -> list[dict[str, Any]]:
+    """The current order-history table (``table.recentOrders``)."""
+    orders: list[dict[str, Any]] = []
+    for table in RECENT_ORDERS_TABLE.finditer(page):
+        for row in ORDER_TR.finditer(table.group(1)):
+            body = row.group(1)
+            if re.search(r"<th\b", body, re.I):
+                continue
+            href = None
+            link = VIEW_ORDER_LINK.search(body)
+            if link:
+                href = attr(link.group(0), "href")
+            if not href:
+                a = re.search(r"""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>""",
+                              body, re.S | re.I)
+                if a:
+                    href = a.group(1)
+            number = None
+            if href:
+                m = ORDER_URL_ID.search(href)
+                if m:
+                    number = m.group(1)
+            if not number:
+                for a in re.finditer(r"<a\b[^>]*>(.*?)</a>", body, re.S | re.I):
+                    m = re.search(r"\b([A-Z0-9][A-Z0-9-]{7,})\b", text(a.group(1)))
+                    if m:
+                        number = m.group(1)
+                        break
+            if not number:
+                continue
+            body_text = text(body)
+            m = ORDER_DATE.search(body_text)
+            date = m.group(0) if m else None
+            amounts = re.findall(r"(\d+[.,]\d{2})\s*€", body_text)
+            total = amounts[-1] + " €" if amounts else None
+            status = _first_class_text(body, r"recentOrders__status|\bstatus\b")
+            if not status:
+                m = KNOWN_STATUSES.search(body_text)
+                status = m.group(1) if m else None
+            orders.append({
+                "number": number,
+                "date": date,
+                "total": total,
+                "status": status,
+                "detail_url": _absolute(href),
+                "items": [],
+            })
+    return orders
+
+
+def _order_history_items(page: str) -> list[dict[str, Any]]:
+    """Product rows on the current order-detail page."""
+    items: list[dict[str, Any]] = []
+    for block in _product_blocks(page):
+        name, url = _product_name(block)
+        if not name:
+            continue
+        plugin = _json_attr(block, "data-plugin-cartbuttoncontainer")
+        sku = str(plugin.get("SKU") or "")
+        if not sku and url:
+            m = re.search(r"(\d{5,})/?$", url)
+            if m:
+                sku = m.group(1)
+        body = text(block)
+        quantity = None
+        m = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:τεμ|τμχ|κιλ|γρ|kg|gr)\b", body, re.I)
+        if m:
+            quantity = greek_number(m.group(1))
+        amounts = re.findall(r"(\d+[.,]\d{2})\s*€", body)
+        price_txt = amounts[-1] + " €" if amounts else None
+        line_total = greek_number(amounts[-1]) if amounts else None
+        if line_total is not None and quantity:
+            unit_price = round(line_total / quantity, 2)
+        else:
+            unit_price = _cart_price(block)
+            if unit_price is None:
+                unit_price = line_total
+        items.append({
+            "name": name,
+            "sku": sku,
+            "quantity": quantity,
+            "price": price_txt,
+            "line_total": line_total,
+            "unit_price": unit_price,
+        })
+    return items
+
+
 def parse_order_detail(page: str) -> dict[str, Any]:
     """One order page: the header plus its product rows."""
     header = parse_orders(page)
@@ -458,12 +534,40 @@ def parse_order_detail(page: str) -> dict[str, Any]:
             "unit_price": round(line_total / quantity, 2)
             if line_total is not None and quantity else None,
         })
+    if not items:
+        items = _order_history_items(page)
+
+    body = text(page)
+    if not order.get("number"):
+        m = ORDER_NUMBER.search(body)
+        if not m:
+            m = re.search(r"Παραγγελία\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{5,})", body, re.I)
+        if m:
+            order["number"] = m.group(1)
+    if not order.get("date"):
+        m = ORDER_DATE.search(body)
+        if m:
+            order["date"] = m.group(0)
+    if not order.get("total"):
+        m = ORDER_TOTAL.search(body)
+        if m:
+            order["total"] = m.group(1) + " €"
+        else:
+            amounts = re.findall(r"(\d+[.,]\d{2})\s*€", body)
+            if amounts:
+                order["total"] = amounts[-1] + " €"
+    if not order.get("status"):
+        status = _first_class_text(page, r"orderStatus|\bstatus\b")
+        if not status:
+            m = KNOWN_STATUSES.search(body)
+            status = m.group(1) if m else None
+        order["status"] = status
     order["items"] = items
     return order
 
 
 def parse_orders(page: str, options: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
-    rows = _order_table_rows(page)
+    rows = _order_table_rows(page) or _recent_order_rows(page)
     if rows:
         return rows
 
@@ -508,30 +612,32 @@ def parse_orders(page: str, options: Optional[dict[str, Any]] = None) -> list[di
 
 # ------------------------------------------------------------------------ slots
 
-def parse_slots(page: str) -> list[dict[str, Any]]:
+TIMESLOT_INPUT = re.compile(
+    r"""<input\b[^>]*\bname\s*=\s*["']TimeslotModel\.SlotKey["'][^>]*>""",
+    re.S | re.I,
+)
+SLOT_KEY = re.compile(r"(\d{4})(\d{2})(\d{2})_(\d{2}:\d{2})_(\d{2}:\d{2})")
+
+
+def parse_timeslots(page: str) -> list[dict[str, Any]]:
+    """The delivery wizard's slot radios, in chronological order."""
     slots: list[dict[str, Any]] = []
-    for m in SLOT_TAG.finditer(page):
+    for m in TIMESLOT_INPUT.finditer(page):
         tag = m.group(0)
-        classes = attr(tag, "class") or ""
-        if "date__disabled" in classes:
+        value = attr(tag, "value") or ""
+        key = SLOT_KEY.search(value)
+        if not key:
             continue
-        start = attr(tag, "data-starttime")
-        end = attr(tag, "data-endtime")
-        if not start or not end:
-            continue
+        year, month, day, start_time, end_time = key.groups()
+        display = attr(tag, "aria-label") or ""
         slots.append({
-            "start": start,
-            "end": end,
-            "display": attr(tag, "data-display"),
-            "date": attr(tag, "data-date"),
-            "timespan": attr(tag, "data-timespan"),
+            "key": value,
+            "start": f"{year}-{month}-{day} {start_time}:00",
+            "end": f"{year}-{month}-{day} {end_time}:00",
+            "date": f"{day}/{month}/{year}",
+            "display": display,
+            "day": display.split(",", 1)[0].strip(),
+            "timespan": f"{start_time} - {end_time}",
         })
+    slots.sort(key=lambda slot: (slot["start"], slot["end"]))
     return slots
-
-
-def slot_form_fields(page: str) -> dict[str, str]:
-    hidden = hidden_inputs(page)
-    return {
-        "RequiresNotification": hidden.get("RequiresNotification", "True"),
-        "Notification": hidden.get("Notification", ""),
-    }

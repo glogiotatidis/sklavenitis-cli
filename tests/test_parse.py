@@ -4,61 +4,77 @@ from __future__ import annotations
 from sklavenitis_cli import parse
 
 SEARCH_PAGE = """
-<div class="product  prGa_111111 " data-anchortarget="111111"
-     data-plugin-product='{"presentation":"tile","sku":"111111","unitDisplay":"τεμ.","step":1,"status":0,"notBuyable":false,"maximum":12.00,"stock":{"available":4.000,"category":0,"receivingDate":0}}'
-     data-item='{"ProductID":10,"ProductSKU":"111111"}'>
-  <div class="product-options"><div class="product__title">nested must not win</div></div>
-  <div class="product_innerTop">
-    <figure class="product__figure"><a href="/p/test-one-111111/"><img alt="x"></a></figure>
-    <article><h4 class="product__title"><a href="/p/test-one-111111/">TEST PRODUCT ONE</a></h4></article>
-  </div>
-  <div class="product_innerBtm">
-    <div class="product_prices"><div class="price" data-price="1,89">1,89 €</div></div>
+<div class="product extras-container">
+  <div class="product__inner">
+    <div class="wishlist"><button data-sku="111111"></button></div>
+    <div class="product__detailsWrap">
+      <div class="product__titleWrap">
+        <a href="/p/test-one-111111/" class="product__title">TEST PRODUCT ONE</a>
+      </div>
+    </div>
+    <p class="priceContainer__price offerPrice" data-price="1,89">1,89€</p>
+    <div data-plugin-cartbuttoncontainer='{"Disabled":false,"RemainingStock":4.0,"Quantity":1.0,
+         "SKU":"111111","MaxSellableQuantity":12.0,"Unit":"τεμ."}'></div>
   </div>
 </div>
-<div class="product  prGa_222222 " data-anchortarget="222222"
-     data-plugin-product='{"presentation":"tile","sku":"222222","unitDisplay":"κιλό","step":0.5,"status":0,"notBuyable":true,"maximum":9.00,"stock":{"available":0.0,"category":0,"receivingDate":0}}'
-     data-item='{"ProductID":20,"ProductSKU":"222222"}'>
-  <article><h4 class="product__title"><a href="/p/test-two-222222/">TEST PRODUCT TWO</a></h4></article>
-  <div class="price" data-price="12,50">12,50 €</div>
+<div class="product extras-container">
+  <div class="product__inner">
+    <div class="wishlist"><button data-sku="222222"></button></div>
+    <div class="product__detailsWrap">
+      <div class="product__titleWrap">
+        <a href="/p/test-two-222222/" class="product__title">TEST PRODUCT TWO</a>
+      </div>
+    </div>
+    <p class="priceContainer__price" data-price="12,50">12,50€</p>
+    <div data-plugin-cartbuttoncontainer='{"Disabled":true,"RemainingStock":0.0,"Quantity":0.5,
+         "SKU":"222222","MaxSellableQuantity":9.0,"Unit":"κιλό"}'></div>
+  </div>
 </div>
-<div class="pagination go-next" data-pg="2"><span>24 από τα 120 προϊόντα</span></div>
+<div class="loadMore next">
+  <p class="loadMore__text"><span class="seen">24</span> από <span class="remain">120</span> προϊόντα</p>
+</div>
 """
 
 CART_PAGE = """
-<div class="product prGa_111111" data-anchortarget="111111"
-     data-item='{"ProductID":10,"ProductSKU":"111111"}'>
-  <article><h4 class="product__title"><a href="/p/test-one-111111/">TEST PRODUCT ONE</a></h4></article>
-  <div class="q2 quantWrap"><span class="remove btn quantity-remove"></span>
-    <span class="quantityNumber">2<span class="quantityNumber__text"> τεμ.</span></span></div>
-  <div class="price" data-price="1,89">1,89 €</div>
+<div class="basketTable__row basketTable__row--columns" role="row">
+  <div class="basketTable__cell" role="columnheader">Προϊόν</div>
 </div>
-<div class="product prGa_999999" data-anchortarget="999999"
-     data-item='{"ProductID":99,"ProductSKU":"999999"}'>
-  <article><h4 class="product__title"><a href="/p/recommendation-999999/">RECOMMENDATION</a></h4></article>
-  <div class="price" data-price="3,00">3,00 €</div>
+<div class="basketTable__row" role="row">
+  <div class="basketTable__cell basketTable__cell--product" role="cell">
+    <div class="product extras-container">
+      <div class="product__inner">
+        <a href="/p/test-one-111111/" class="product__title">TEST PRODUCT ONE</a>
+        <div data-plugin-cartbuttoncontainer='{"Disabled":false,"RemainingStock":4.0,
+             "Quantity":1.0,"SKU":"111111"}'></div>
+      </div>
+    </div>
+  </div>
+  <div class="basketTable__cell basketTable__cell--price" role="cell">
+    <div class="priceContainer">
+      <div class="priceContainer__price--init">4,00€</div>
+      <div class="priceContainer__price">3,78€</div>
+    </div>
+  </div>
+</div>
+<div class="basketTable__row" role="row">
+  <div class="basketTable__cell basketTable__cell--product" role="cell">
+    <div class="product extras-container">
+      <div class="product__inner">
+        <a href="/p/recommendation-999999/" class="product__title">RECOMMENDATION</a>
+      </div>
+    </div>
+  </div>
 </div>
 """
 
-SLOT_PAGE = """
-<form id="promptslotselection">
-  <input type="hidden" name="RequiresNotification" value="True" />
-  <input type="hidden" name="Notification" value="some products may differ" />
-  <div class="date__hours">
-    <div class="date__box date__hour date__disabled hours_4"></div>
-    <div class="date__box date__hour hours_14"
-         data-date="28/11/2026 12:00:00 πμ"
-         data-timespan="07:00 - 09:00"
-         data-starttime="2026-11-28 07:00:00"
-         data-endtime="2026-11-28 09:00:00"
-         data-display="Σάββατο 28 Νοεμβρίου 2026, 07:00 - 09:00"></div>
-    <div class="date__box date__hour hours_14"
-         data-date="28/11/2026 12:00:00 πμ"
-         data-timespan="09:00 - 11:00"
-         data-starttime="2026-11-28 09:00:00"
-         data-endtime="2026-11-28 11:00:00"
-         data-display="Σάββατο 28 Νοεμβρίου 2026, 09:00 - 11:00"></div>
-  </div>
+TIMESLOT_PAGE = """
+<form data-role="form-step" data-section-name="TimeslotModel">
+  <input aria-label="Σάββατο 28 Νοεμβρίου, 09:00 - 11:00"
+         class="timeslotsTable__slotInput" name="TimeslotModel.SlotKey"
+         type="radio" value="Local_4_20261128_09:00_11:00" />
+  <input aria-label="Σάββατο 28 Νοεμβρίου, 07:00 - 09:00"
+         class="timeslotsTable__slotInput" name="TimeslotModel.SlotKey"
+         type="radio" value="Local_4_20261128_07:00_09:00" />
 </form>
 """
 
@@ -100,6 +116,43 @@ ORDER_TABLE_PAGE = """
 </table>
 """
 
+RECENT_ORDERS_PAGE = """
+<table class="recentOrders">
+  <thead><tr><th>Ημερομηνία</th><th>Παραγγελία</th><th>Κατάσταση</th><th>Αξία</th></tr></thead>
+  <tbody>
+    <tr class="recentOrders__row--delivered">
+      <td><div class="date-time">17/11/2026</div></td>
+      <td><a href="/account/my-orders/ABCDEF123456/" class="view-order">ABCDEF123456</a></td>
+      <td><span class="recentOrders__status">Έχει παραδοθεί</span></td>
+      <td><span class="price">45,20 €</span></td>
+    </tr>
+  </tbody>
+</table>
+"""
+
+NEW_ORDER_DETAIL_PAGE = """
+<div class="pageTitle">
+  <h1>Παραγγελία ABCDEF123456</h1>
+  <div class="orderStatus orderStatus--success">Έχει παραδοθεί</div>
+</div>
+<table class="basketTable basketTable--orderHistory"><tbody>
+  <tr class="basketTable__row">
+    <td>
+      <div class="product extras-container">
+        <div class="product__inner">
+          <a href="/p/test-product-111111/" class="product__title">TEST PRODUCT ONE</a>
+          <span class="quantity">2 τεμ.</span>
+          <div class="priceContainer">
+            <div class="priceContainer__price">3,78€</div>
+          </div>
+        </div>
+      </div>
+    </td>
+  </tr>
+</tbody></table>
+<p class="orderSum">Σύνολο Παραγγελίας: 3,78 €</p>
+"""
+
 ORDER_DETAIL_PAGE = """
 <div class="order-header">
   <div class="order-header__wrapper"><div class="order-header__content">
@@ -138,10 +191,6 @@ ORDER_DETAIL_PAGE = """
 </section>
 """
 
-LOGIN_PAGE = '<form id="Login"><input name="__RequestVerificationToken" type="hidden" value="tok" /></form>'
-ADDRESS_PAGE = '<form class="zipCode"><input data-role-addressform="ZipCode" name="ZipCode" /></form>'
-
-
 def test_search_products_and_total() -> None:
     data = parse.parse_search(SEARCH_PAGE)
     assert data["count"] == 2
@@ -151,37 +200,30 @@ def test_search_products_and_total() -> None:
     assert first["name"] == "TEST PRODUCT ONE"
     assert first["price"] == 1.89
     assert first["available"] == 4.0
+    assert first["unit"] == "τεμ."
+    assert first["max_quantity"] == 12.0
     assert first["url"] == "https://www.sklavenitis.gr/p/test-one-111111/"
     second = data["products"][1]
     assert second["step"] == 0.5
+    assert second["available"] == 0.0
     assert second["not_buyable"] is True
 
 
-def test_cart_only_counts_lines_with_a_quantity_widget() -> None:
+def test_cart_counts_only_rows_with_a_cart_button() -> None:
     items = parse.parse_cart_items(CART_PAGE)
     assert len(items) == 1
     assert items[0]["sku"] == "111111"
-    assert items[0]["quantity"] == 2
-    assert items[0]["unit_price"] == 1.89
     assert items[0]["line_total"] == 3.78
+    assert items[0]["quantity"] is None
 
 
-def test_slots_skip_disabled_and_are_chronological() -> None:
-    slots = parse.parse_slots(SLOT_PAGE)
-    assert [s["start"] for s in slots] == ["2026-11-28 07:00:00", "2026-11-28 09:00:00"]
-    assert slots[0]["display"].startswith("Σάββατο")
-    assert parse.slot_form_fields(SLOT_PAGE) == {
-        "RequiresNotification": "True",
-        "Notification": "some products may differ",
-    }
-
-
-def test_form_detection_and_token() -> None:
-    assert parse.is_login_form(LOGIN_PAGE)
-    assert parse.is_address_form(ADDRESS_PAGE)
-    assert parse.is_slot_form(SLOT_PAGE)
-    assert parse.form_token(LOGIN_PAGE) == "tok"
-    assert not parse.is_login_form(ADDRESS_PAGE)
+def test_timeslots_are_chronological() -> None:
+    slots = parse.parse_timeslots(TIMESLOT_PAGE)
+    assert [s["start"] for s in slots] == [
+        "2026-11-28 07:00:00", "2026-11-28 09:00:00"]
+    assert slots[0]["key"] == "Local_4_20261128_07:00_09:00"
+    assert slots[0]["timespan"] == "07:00 - 09:00"
+    assert slots[0]["day"] == "Σάββατο 28 Νοεμβρίου"
 
 
 def test_order_options_and_order_fields() -> None:
@@ -208,6 +250,31 @@ def test_order_table_rows() -> None:
     assert order["status"] == "Έχει παραδοθεί"
     assert order["detail_url"].endswith("OrderNumber=ABCDEF123456")
     assert order["items"] == []
+
+
+def test_recent_orders_table() -> None:
+    orders = parse.parse_orders(RECENT_ORDERS_PAGE)
+    assert len(orders) == 1
+    order = orders[0]
+    assert order["number"] == "ABCDEF123456"
+    assert order["date"] == "17/11/2026"
+    assert order["total"] == "45,20 €"
+    assert order["status"] == "Έχει παραδοθεί"
+    assert order["detail_url"].endswith("/account/my-orders/ABCDEF123456/")
+
+
+def test_new_order_detail_page() -> None:
+    order = parse.parse_order_detail(NEW_ORDER_DETAIL_PAGE)
+    assert order["number"] == "ABCDEF123456"
+    assert order["total"] == "3,78 €"
+    assert order["status"] == "Έχει παραδοθεί"
+    assert len(order["items"]) == 1
+    item = order["items"][0]
+    assert item["name"] == "TEST PRODUCT ONE"
+    assert item["sku"] == "111111"
+    assert item["quantity"] == 2
+    assert item["unit_price"] == 1.89
+    assert item["line_total"] == 3.78
 
 
 def test_order_detail_items() -> None:

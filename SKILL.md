@@ -49,7 +49,7 @@ sklavenitis delivery --json
 sklavenitis delivery set 1 --json
 sklavenitis auth status --json
 sklavenitis auth login --json                     # default: real form via Playwright
-sklavenitis auth login --direct --json            # HTTP fallback; may be reCAPTCHA-blocked
+sklavenitis auth login --direct --json            # HTTP fallback; the site may challenge it
 sklavenitis auth import --cookie '<Cookie header>' --json
 sklavenitis auth logout --json
 ```
@@ -123,5 +123,4 @@ python -m playwright install --with-deps chromium
 ```
 
 State lives in `~/.config/sklavenitis-cli/` (override `SKLAVENITIS_CONFIG_DIR`). Set
-`SKLAVENITIS_EMAIL` / `SKLAVENITIS_PASSWORD` to avoid prompts; a login token can be supplied with
-`SKLAVENITIS_RECAPTCHA_TOKEN` or `--recaptcha-token`.
+`SKLAVENITIS_EMAIL` / `SKLAVENITIS_PASSWORD` to avoid prompts.

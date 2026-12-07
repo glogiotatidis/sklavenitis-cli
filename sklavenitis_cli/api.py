@@ -2,17 +2,14 @@
 
 Everything here was verified against the live site. The important details:
 
-* Cart mutations are form posts to ``AddToCartUserFlow.Index`` with bracketed
-  keys: ``CartItems[0][ProductSKU]`` and ``CartItems[0][Quantity]``.
-  ``Quantity`` is absolute; ``Action=Remove`` needs ``Quantity=0``.
-* A guest's first add is a small wizard: login modal -> "continue as guest" ->
-  address -> delivery slot -> add. Logged-in users with an address and slot
-  selected get a single JSON response.
-* The delivery slot must be selected before the item lands in the cart; the CLI
-  defaults to the first (nearest) enabled slot.
-* The site uses reCAPTCHA v3 on the login form. The CLI posts the form directly
-  and accepts an optional token, but it never pretends to solve the captcha:
-  cookie import is the documented fallback.
+* Cart mutations are JSON array posts to ``$component/CartAdd|Update|Remove``.
+  ``CartAdd`` is additive; ``CartUpdate`` sets the absolute quantity.
+* A delivery address and slot must be selected before the item lands in the
+  cart. The site's ``DeliveryPickupFlow`` is a stateful form: method, address
+  (geocode then confirm), timeslot. The CLI defaults to the nearest slot.
+* Login posts the asynchronous component form; the site may challenge automated
+  browsers, so the Playwright form login is the default and cookie import is the
+  fallback.
 """
 from __future__ import annotations
 
@@ -23,34 +20,38 @@ import urllib.request
 from typing import Any, Optional
 
 from . import _http, parse, store
-from ._http import Response
 
 BASE = _http.BASE
 
-LOGIN_URL = BASE + "/gr/ajax/Atcom.Sites.Yoda.Components.UserFlow.LoginUserFlow.Index/"
-LOGOUT_URL = BASE + "/gr/ajax/Atcom.Sites.Yoda.Components.Account.LogOut/"
-ADD_URL = BASE + "/gr/ajax/Atcom.Sites.Yoda.Components.UserFlow.AddToCartUserFlow.Index/"
-CART_CONTEXT_URL = BASE + "/gr/ajax/Atcom.Sites.Yoda.Components.ClientContext.Index/?type=Cart"
-CART_VIEW_URL = BASE + "/gr/ajax/Atcom.Sites.Yoda.Components.Cart.Index/?View=FullCart&filtersOn=True"
+LOGIN_PAGE_URL = BASE + "/account/login/"
+LOGIN_URL = BASE + "/$component/AccountLogin/"
+LOGOUT_URL = BASE + "/account/logout/"
+CART_ADD_URL = BASE + "/$component/CartAdd/"
+CART_UPDATE_URL = BASE + "/$component/CartUpdate/"
+CART_REMOVE_URL = BASE + "/$component/CartRemove/"
+CART_CONTEXT_URL = BASE + "/$component/ClientContext/?type=Cart"
+ADDRESS_CONTEXT_URL = BASE + "/$component/ClientContext/?type=AddressSelection"
+CART_VIEW_URL = BASE + "/$component/CartSummary/?view=Full/Index"
 ADDRESS_SEARCH_URL = BASE + "/api/Address/Search"
 ADDRESS_DETAILS_URL = BASE + "/api/Address/Details"
-SLOT_CHANGE_URL = BASE + "/gr/ajax/Atcom.Sites.Yoda.Components.UserFlow.TimeSlotChangeUserFlow.Index/"
-SLOT_SELECT_URL = BASE + "/gr/ajax/Atcom.Sites.Yoda.Components.UserFlow.TimeSlotChangeUserFlow.TimeSlotSelection/"
-AUTOCOMPLETE_URL = BASE + "/gr/ajax/Atcom.Sites.Yoda.Components.Autocomplete.SearchAutocomplete/"
+ADDRESS_SELECT_URL = BASE + "/$component/AddressSelectionDelivery/"
+ADDRESS_SELECT_DELIVERY_URL = BASE + "/$component/AddressSelectionSelectDeliveryAddress/"
+DPF_SUBMIT_URL = BASE + "/$component/DeliveryPickupFlowSubmitSection/"
+DPF_RENDER_URL = BASE + "/$component/DeliveryPickupFlowRenderSections/"
 SEARCH_URL = BASE + "/apotelesmata-anazitisis/"
-ORDERS_URL = BASE + "/account/istoriko-paraggelion/"
+ORDERS_URL = BASE + "/account/my-orders/"
+LANGUAGE_ID = 4
 
 SORTS = {
-    "relevance": "ByPopularity",
-    "cheapest": "PriceAsc",
-    "expensive": "PriceDesc",
-    "name": "NameAsc",
-    "unit": "UnitPriceAsc",
+    "relevance": "9",
+    "cheapest": "6",
+    "expensive": "7",
+    "name": "15",
+    "unit": "13",
 }
 
 SKU_RE = re.compile(r"(\d{5,})(?:[/?#]|$)")
-AUTH_COOKIE = ".AspNet.ApplicationCookie_Frontend4"
-PAGE_SIZE = 24
+AUTH_COOKIE = "nvsite"
 
 
 class ApiError(RuntimeError):
@@ -109,78 +110,71 @@ class Api:
         return headers
 
     def _referer(self) -> str:
-        return BASE + "/cart/"
+        return BASE + "/basket/"
 
     # -------------------------------------------------------------------- auth
     def authenticated_hint(self) -> bool:
         return bool(self.session.cookie(AUTH_COOKIE))
 
     def is_logged_in(self) -> bool:
-        # `/account/` redirects to the sign-in page even for a logged-in
-        # session. The order-history page is protected and is the authority.
-        # It can answer the first request with a 403 bot challenge; that
-        # response sets the cookie the retry needs.
-        path = "/account/istoriko-paraggelion"
+        # The account area redirects to sign-in for guests; the order history
+        # is protected and is the authority. It can answer the first request
+        # with a 403 bot challenge; that response sets the cookie the retry needs.
+        path = "/account/my-orders"
         r = self.session.get(BASE + path + "/", headers={"Referer": BASE + "/account/"})
         if r.status == 403:
             r = self.session.get(BASE + path + "/", headers={"Referer": BASE + "/account/"})
         if r.status != 200:
             return False
-        # Unauthenticated requests are redirected to the home page, not to a
-        # sign-in URL. Require the final path to be the protected page itself.
         return urllib.parse.urlsplit(r.url or "").path.rstrip("/") == path
 
-    def login(self, email: str, password: str, *, remember: bool = True,
-              recaptcha_token: Optional[str] = None) -> dict[str, Any]:
+    def login(self, email: str, password: str, *, remember: bool = True) -> dict[str, Any]:
         if not email or not password:
             raise AuthError("email and password are required")
-        # Prime the session and get the antiforgery cookie/token.
-        self.session.get(BASE + "/")
-        modal = self.session.get(LOGIN_URL, headers=self.ajax(referer=BASE + "/"))
-        token = parse.form_token(modal.text)
-        if not token:
-            raise AuthError("the login form had no __RequestVerificationToken; the site may have changed")
+        # The login form is posted asynchronously to a component endpoint.
+        # Keep the page GET so the session starts with the site's cookies.
+        self.session.get(LOGIN_PAGE_URL, headers={"Referer": BASE + "/"})
         form = {
-            "__RequestVerificationToken": token,
-            "FormName": "Login",
             "Email": email,
             "Password": password,
             "RememberMe": "true" if remember else "false",
-            "returnUrl": "/",
-            "isHomePage": "true",
         }
-        if recaptcha_token:
-            form["g-recaptcha-response"] = recaptcha_token
         r = self.session.post(
             LOGIN_URL,
             form,
-            headers=self.ajax(modal=True, noredirect=True, referer=BASE + "/"),
+            headers=self.ajax(noredirect=True, referer=LOGIN_PAGE_URL),
         )
+        redirect = ""
         if r.is_json:
             data = r.json()
-            if isinstance(data, dict) and data.get("RedirectUrl"):
-                if self.is_logged_in():
-                    return {"authenticated": True, "email": email, "redirect": data["RedirectUrl"]}
-        if self.is_logged_in():
-            return {"authenticated": True, "email": email}
-        raise AuthError(
-            "login failed: Sklavenitis returned the sign-in form. "
-            "Check the email/password. The form is protected by reCAPTCHA v3; "
-            "if the site rejects automated logins, log in in a browser and import "
-            "the Cookie header with `sklavenitis auth import --cookie '...'`, or "
-            "pass a fresh token with --recaptcha-token."
-        )
+            if isinstance(data, dict):
+                redirect = str(data.get("RedirectUrl") or "")
+        elif "login-error-page" in r.text:
+            message = ""
+            m = re.search(r'id="login-error-page"[^>]*>(.*?)</', r.text, re.S | re.I)
+            if m:
+                message = parse.text(m.group(1))
+            raise AuthError(message or "the site rejected the email or password")
+        if r.status >= 400:
+            raise AuthError(f"login failed with HTTP {r.status}")
+        if not self.is_logged_in():
+            raise AuthError(
+                "login failed: Sklavenitis did not confirm the session. "
+                "Check the email/password, or log in in a browser and import "
+                "the Cookie header with `sklavenitis auth import --cookie '...'`."
+            )
+        return {"authenticated": True, "email": email,
+                **({"redirect": redirect} if redirect else {})}
 
     def logout(self) -> dict[str, Any]:
-        r = self.session.post(
+        self.session.post(
             LOGOUT_URL,
-            {"returnUrl": "/", "isHomePage": "true"},
-            headers=self.ajax(noredirect=True, referer=BASE + "/"),
+            {},
+            headers=self.ajax(noredirect=True, referer=BASE + "/account/"),
         )
-        data = r.json() if r.is_json else {}
         self.session.clear()
         store.clear_delivery()
-        return {"ok": True, "server": data or True}
+        return {"ok": True}
 
     def import_cookies(self, raw: str) -> dict[str, Any]:
         raw = raw.strip()
@@ -250,7 +244,7 @@ class Api:
         current = max(1, page)
         pages = 0
         while len(results) < limit and pages < 20:
-            params = {"Query": query, "sortby": sortby, "pg": current}
+            params = {"q": query, "srt": sortby, "pg": current}
             r = self.session.get(SEARCH_URL + "?" + urllib.parse.urlencode(params))
             if r.status != 200:
                 raise ApiError(f"search returned HTTP {r.status}")
@@ -273,36 +267,18 @@ class Api:
             "results": results,
         }
 
-    def autocomplete(self, term: str) -> list[dict[str, Any]]:
-        r = self.session.get(
-            AUTOCOMPLETE_URL + "?" + urllib.parse.urlencode({"term": term}),
-            headers=self.ajax(referer=BASE + "/"),
-        )
-        if not r.is_json:
-            return []
-        data = r.json()
-        if not isinstance(data, list):
-            return []
-        out = []
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            sku = None
-            m = SKU_RE.search(str(item.get("url") or ""))
-            if m:
-                sku = m.group(1)
-            out.append({"label": item.get("label"), "category": item.get("category"),
-                        "url": item.get("url"), "sku": sku})
-        return out
-
     # ------------------------------------------------------------------ orders
+    @staticmethod
+    def _require_account_page(r: _http.Response) -> None:
+        final = r.url or ""
+        if (r.status != 200 or "/account/" not in final
+                or "/account/signin" in final or "/account/login" in final):
+            raise AuthError("log in to see the order history: `sklavenitis auth login`")
+
     def _orders_page(self, page: int) -> str:
         url = ORDERS_URL if page == 1 else ORDERS_URL + "?" + urllib.parse.urlencode({"pg": page})
         r = self.session.get(url, headers={"Referer": BASE + "/account/"})
-        final = r.url or ""
-        if (r.status != 200 or "/account/istoriko-paraggelion" not in final
-                or "/account/signin" in final or "/account/login" in final):
-            raise AuthError("log in to see the order history: `sklavenitis auth login`")
+        self._require_account_page(r)
         return r.text
 
     def orders(self, limit: int = 10) -> dict[str, Any]:
@@ -347,111 +323,172 @@ class Api:
         else:
             url = ORDERS_URL + "?" + urllib.parse.urlencode({"OrderNumber": target})
         r = self.session.get(url, headers={"Referer": ORDERS_URL})
+        self._require_account_page(r)
         final = r.url or ""
-        if (r.status != 200 or "/account/istoriko-paraggelion" not in final
-                or "/account/signin" in final or "/account/login" in final):
-            raise AuthError("log in to see the order history: `sklavenitis auth login`")
         order = parse.parse_order_detail(r.text)
+        bare = "/" not in target and "?" not in target and not target.startswith("http")
+        if bare and str(order.get("number") or "") != target:
+            # The query URL can land on the order list; use its detail link.
+            for entry in self.orders(limit=50).get("orders", []):
+                if str(entry.get("number")) == target and entry.get("detail_url"):
+                    r = self.session.get(entry["detail_url"], headers={"Referer": ORDERS_URL})
+                    self._require_account_page(r)
+                    final = r.url or ""
+                    order = parse.parse_order_detail(r.text)
+                    break
         if not order.get("number") and not order.get("items"):
             raise ApiError(f"no order found for {target!r}")
+        if not order.get("number") and bare:
+            order["number"] = target
         return {"order": order, "url": final}
 
     # -------------------------------------------------------------------- cart
-    def cart_state(self) -> dict[str, Any]:
-        r = self.session.post(CART_CONTEXT_URL, {}, headers=self.ajax(referer=self._referer()))
+    def _context(self, url: str, *, required: bool = True) -> dict[str, Any]:
+        r = self.session.post(
+            url,
+            {},
+            headers={**self.ajax(referer=self._referer()),
+                     "Accept": "application/json, text/plain, */*"},
+        )
         if not r.is_json:
-            raise ApiError(f"cart context returned HTTP {r.status}: {r.text[:160]}")
+            if required:
+                raise ApiError(f"context returned HTTP {r.status}: {r.text[:160]}")
+            return {}
         data = r.json()
-        if not isinstance(data, dict):
-            raise ApiError("cart context was not a JSON object")
-        return data
+        return data if isinstance(data, dict) else {}
 
-    def cart_items(self) -> list[dict[str, Any]]:
+    def cart_items(self, context: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
         r = self.session.get(CART_VIEW_URL, headers=self.ajax(referer=self._referer()))
         if r.status != 200:
             return []
-        return parse.parse_cart_items(r.text)
+        items = parse.parse_cart_items(r.text)
+        if not items:
+            return []
+        context = context if context is not None else self._context(CART_CONTEXT_URL)
+        entries = context.get("Items") or {}
+        for item in items:
+            entry = entries.get(str(item["sku"])) or {}
+            try:
+                quantity = float(entry.get("Quantity") or 0)
+            except (TypeError, ValueError):
+                continue
+            item["quantity"] = quantity
+            line_total = item.get("line_total")
+            if line_total is not None and quantity:
+                item["unit_price"] = round(line_total / quantity, 2)
+        return items
+
+    @staticmethod
+    def _selected_address(context: dict[str, Any]) -> Optional[dict[str, Any]]:
+        addresses = [item for item in context.get("Addresses") or []
+                     if isinstance(item, dict)]
+        for address in addresses:
+            if address.get("Selected"):
+                return address
+        return addresses[0] if addresses else None
+
+    @staticmethod
+    def _current_slot(context: dict[str, Any]) -> dict[str, Any]:
+        timeslot = context.get("TimeSlot") or {}
+        hub = context.get("Hub") or {}
+        starts = str(timeslot.get("Starts") or "")
+        ends = str(timeslot.get("Ends") or "")
+        info = ""
+        day = ""
+        if starts and ends:
+            info = f"{starts[11:16]} - {ends[11:16]}"
+            day = f"{starts[8:10]}/{starts[5:7]}/{starts[0:4]}"
+        return {
+            "info": info or None,
+            "day": day or None,
+            "with_day": f"{day}, {info}" if day and info else (info or None),
+            "date": starts or None,
+            "end": ends or None,
+            "hub": hub.get("Label") or hub.get("Name"),
+            "is_valid": bool(timeslot.get("IsValid")),
+        }
 
     def cart(self) -> dict[str, Any]:
-        state = self.cart_state()
-        items = self.cart_items()
+        address_context = self._context(ADDRESS_CONTEXT_URL)
+        cart_context = self._context(CART_CONTEXT_URL)
+        selected = self._selected_address(address_context)
+        items = self.cart_items(cart_context)
         return {
             "authenticated": self.authenticated_hint(),
-            "address": state.get("FullAddressInfo") or state.get("AddressInfo"),
-            "slot": {
-                "info": state.get("SlotInfo"),
-                "day": state.get("SlotDay"),
-                "with_day": state.get("SlotInfoWithDay"),
-                "date": state.get("SlotDate"),
-                "hub": state.get("Hub"),
-            },
+            "address": selected.get("Text") if selected else None,
+            "slot": self._current_slot(address_context),
             "summary": {
-                "items": state.get("SummaryText"),
-                "total": state.get("GrandTotal"),
-                "can_checkout": state.get("CanProceedToCheckout"),
-                "minimum_order_reached": state.get("MinimumOrderAmountReached"),
+                "items": cart_context.get("Count"),
+                "total": cart_context.get("ItemsTotal"),
+                "can_checkout": None,
+                "minimum_order_reached": None,
             },
             "items": items,
         }
 
-    # ----------------------------------------------------- add-to-cart wizard
-    def _address_form(self, address: dict[str, Any]) -> dict[str, str]:
-        return {
-            "ZipCode": str(address["zip"]),
-            "Street": str(address.get("street") or ""),
-            "State": str(address.get("state") or ""),
-            "Number": str(address.get("number") or ""),
-            "Location": str(address.get("location") or ""),
-            "PromptAdditionalNotes": "false",
-            "Latitude": greek_decimal(address["latitude"]),
-            "Longitude": greek_decimal(address["longitude"]),
-            "Address": str(address.get("label") or address.get("location") or address["zip"]),
-        }
+    # ------------------------------------------------------- cart mutations
+    @staticmethod
+    def _mutation_error(data: Any) -> str:
+        if isinstance(data, dict):
+            for key in ("SelectionState", "Errors"):
+                value = data.get(key)
+                parts: list[str] = []
+                if isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, dict):
+                            parts.extend(str(v) for v in item.values() if v)
+                        else:
+                            parts.append(str(item))
+                elif isinstance(value, dict):
+                    parts.extend(str(v) for v in value.values() if v)
+                if parts:
+                    return "; ".join(parts)
+            for key in ("Message", "Error"):
+                if data.get(key):
+                    return str(data[key])
+        return str(data)[:200]
 
-    def _cart_post(self, form: dict[str, Any], *, new: bool = False,
-                   modal: bool = False, noredirect: bool = False) -> Response:
-        return self.session.post(
-            ADD_URL,
-            form,
-            headers=self.ajax(new=new, modal=modal, noredirect=noredirect,
-                              referer=self._referer()),
+    def _cart_mutation(self, url: str, payload: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        r = self.session.post(
+            url,
+            json_body=payload,
+            headers={**self.ajax(referer=self._referer()),
+                     "Accept": "application/json, text/plain, */*"},
         )
-
-    def _cart_get(self) -> Response:
-        return self.session.get(ADD_URL, headers=self.ajax(referer=self._referer()))
-
-    @staticmethod
-    def _qty(value: float) -> str:
-        return f"{float(value):g}"
-
-    @staticmethod
-    def _cart_result(data: Any) -> dict[str, Any]:
-        if parse.is_cart_result(data):
-            result = data.get("Result")
-            if result is not None and result != 2:
-                raise ApiError(f"the site rejected the cart change: {data}")
-            return data
-        raise ApiError(f"cart update failed: {data}")
-
-    def _mutate(self, action: str, sku: str, quantity: float) -> dict[str, Any]:
-        resp = self._cart_post({
-            "Action": action,
-            "CartItems[0][ProductSKU]": sku,
-            "CartItems[0][Quantity]": self._qty(quantity),
-        }, new=True)
-        if resp.is_json:
-            return self._cart_result(resp.json())
-        if parse.is_login_form(resp.text):
+        if r.status == 401:
             raise AuthError("this cart mutation needs a logged-in session; run `sklavenitis auth login`")
-        raise ApiError(f"cart update returned HTTP {resp.status}: {resp.text[:160]}")
+        if not r.is_json:
+            if "login-panel__form" in r.text or "login-error-page" in r.text:
+                raise AuthError(
+                    "the site asked for a login before changing the cart; "
+                    "run `sklavenitis auth login` or import a browser session"
+                )
+            raise ApiError(f"cart update returned HTTP {r.status}: {r.text[:160]}")
+        data = r.json()
+        if isinstance(data, list):
+            return data
+        message = self._mutation_error(data)
+        if r.status >= 400:
+            raise ApiError(f"the site rejected the cart change: {message}")
+        raise ApiError(f"cart update failed: {message}")
+
+    def _sku_quantity(self, sku: str) -> float:
+        context = self._context(CART_CONTEXT_URL)
+        entry = (context.get("Items") or {}).get(str(sku)) or {}
+        try:
+            return float(entry.get("Quantity") or 0)
+        except (TypeError, ValueError):
+            return 0.0
 
     def set_quantity(self, sku: str, quantity: float) -> dict[str, Any]:
         if quantity <= 0:
             return self.remove(sku)
-        return self._mutate("Update", sku, quantity)
+        self._cart_mutation(CART_UPDATE_URL, [{"SKU": sku, "Quantity": quantity}])
+        return {"ok": True, "sku": sku, "quantity": self._sku_quantity(sku)}
 
     def remove(self, sku: str) -> dict[str, Any]:
-        return self._mutate("Remove", sku, 0)
+        self._cart_mutation(CART_REMOVE_URL, [{"SKU": sku}])
+        return {"ok": True, "sku": sku, "quantity": 0}
 
     def clear_cart(self) -> dict[str, Any]:
         removed = []
@@ -460,145 +497,264 @@ class Api:
             removed.append(str(item["sku"]))
         return {"removed": removed, "count": len(removed)}
 
+    # --------------------------------------------------------- delivery flow
+    def _dpf_submit(self, section: str, fields: dict[str, Any]) -> dict[str, Any]:
+        url = DPF_SUBMIT_URL + "?" + urllib.parse.urlencode(
+            {"sectionName": section, "renderingMode": "ActiveSectionOnly"})
+        r = self.session.post(
+            url,
+            fields,
+            headers={**self.ajax(noredirect=True, referer=self._referer()),
+                     "X-NoRedirect": "true",
+                     "Accept": "application/json, text/plain, */*"},
+        )
+        if not r.is_json:
+            raise ApiError(f"delivery step {section} returned HTTP {r.status}: {r.text[:160]}")
+        data = r.json()
+        if not isinstance(data, dict):
+            raise ApiError(f"delivery step {section} returned {data!r}")
+        if data.get("Errors"):
+            raise ApiError(
+                f"the site rejected the delivery {section}: {self._mutation_error(data)}")
+        return data
+
+    def _dpf_section(self, name: str) -> str:
+        url = DPF_RENDER_URL + "?" + urllib.parse.urlencode([
+            ("renderingMode", "ActiveSectionOnly"),
+            ("sectionNames", name),
+        ])
+        r = self.session.get(
+            url,
+            headers={**self.ajax(referer=self._referer()),
+                     "Accept": "application/json, text/plain, */*"},
+        )
+        if r.status != 200:
+            raise ApiError(f"delivery section {name} returned HTTP {r.status}")
+        if r.is_json:
+            data = r.json()
+            return str(data.get(name) or "") if isinstance(data, dict) else ""
+        return r.text
+
+    def _address_fields(self, address: dict[str, Any], phase: str,
+                        *, confirm: bool = False) -> dict[str, str]:
+        def decimal(value: Any) -> str:
+            return greek_decimal(value) if value is not None else ""
+
+        fields = {
+            "AddressModel.AddressString": str(address.get("label") or ""),
+            "AddressModel.Street": str(address.get("street") or ""),
+            "AddressModel.Number": str(address.get("number") or ""),
+            "AddressModel.ZipCode": str(address.get("zip") or ""),
+            "AddressModel.City": str(address.get("location") or ""),
+            "AddressModel.State": str(address.get("state") or ""),
+            "AddressModel.Latitude": decimal(address.get("latitude")),
+            "AddressModel.Longitude": decimal(address.get("longitude")),
+            "AddressModel.IsNotServed": "False",
+            "AddressModel.PromptAdditionalNotes": "False",
+            "AddressModel.Phase": phase,
+        }
+        if confirm:
+            fields.update({
+                "AddressModel.StreetWithNumber": (
+                    f"{address.get('street') or ''} {address.get('number') or ''}".strip()),
+                "AddressModel.FloorNumber": "",
+                "AddressModel.Comments": "",
+                "AddressModel.AddressId": "",
+            })
+        return fields
+
+    def _saved_address_fields(self, selected: dict[str, Any]) -> dict[str, str]:
+        text = str(selected.get("Text") or "")
+        head, _, tail = text.partition(",")
+        city = tail.strip().partition(",")[0].strip()
+        m = re.search(r"(\d{5})\s*$", text)
+        zip_code = m.group(1) if m else ""
+        lat = selected.get("Lat")
+        lon = selected.get("Lon")
+        return {
+            "AddressModel.AddressString": text,
+            "AddressModel.StreetWithNumber": head.strip(),
+            "AddressModel.Street": head.strip(),
+            "AddressModel.Number": "",
+            "AddressModel.City": city,
+            "AddressModel.ZipCode": zip_code,
+            "AddressModel.State": "",
+            "AddressModel.Latitude": greek_decimal(lat) if lat is not None else "",
+            "AddressModel.Longitude": greek_decimal(lon) if lon is not None else "",
+            "AddressModel.IsNotServed": "False",
+            "AddressModel.PromptAdditionalNotes": "False",
+            "AddressModel.FloorNumber": "",
+            "AddressModel.Comments": "",
+            "AddressModel.AddressId": str(selected.get("Value") or ""),
+            "AddressModel.Phase": "Confirm",
+        }
+
+    def _select_saved_address(self, selected: dict[str, Any]) -> None:
+        address_id = selected.get("Value")
+        if address_id in (None, ""):
+            raise ApiError("the account has no selectable delivery address")
+        url = ADDRESS_SELECT_DELIVERY_URL + "?" + urllib.parse.urlencode(
+            {"addressId": address_id})
+        r = self.session.post(url, {}, headers=self.ajax(modal=True, referer=self._referer()))
+        if r.status >= 400:
+            raise ApiError(f"the site rejected the saved address (HTTP {r.status})")
+
+    def _prepare_delivery(self, address: Optional[dict[str, Any]],
+                          selected: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+        if address:
+            self._dpf_submit("MethodModel", {"MethodModel.Method": "Deliver"})
+            self._dpf_submit("AddressModel", self._address_fields(address, "Geocode"))
+            result = self._dpf_submit(
+                "AddressModel", self._address_fields(address, "Confirm", confirm=True))
+        elif selected:
+            try:
+                self._select_saved_address(selected)
+            except (ApiError, _http.TransportError):
+                pass
+            self._dpf_submit("MethodModel", {"MethodModel.Method": "Deliver"})
+            fields = self._saved_address_fields(selected)
+            result = self._dpf_submit("AddressModel", fields)
+            if not result.get("IsComplete") and result.get("ActiveSection") == "AddressModel":
+                # The saved address shows a confirmation view first.
+                result = self._dpf_submit("AddressModel", fields)
+        else:
+            raise AddressRequired(
+                "a delivery address is required before the first add; "
+                "run `sklavenitis address set '<street, city or postal code>'`"
+            )
+        if not result.get("IsComplete") and result.get("ActiveSection") != "TimeslotModel":
+            raise ApiError(
+                "the site did not accept the delivery address "
+                f"({self._mutation_error(result.get('Errors') or result)})")
+        slots = parse.parse_timeslots(self._dpf_section("TimeslotModel"))
+        if not slots:
+            raise ApiError("the site returned no available delivery slots for this address")
+        return slots
+
+    def _select_slot(self, slot: dict[str, Any]) -> dict[str, Any]:
+        self._dpf_submit("TimeslotModel", {"TimeslotModel.SlotKey": slot["key"]})
+        context = self._context(ADDRESS_CONTEXT_URL)
+        if not (context.get("TimeSlot") or {}).get("IsValid"):
+            raise ApiError("the delivery slot was rejected; retry with `sklavenitis delivery set <n>`")
+        saved = {key: slot.get(key) for key in
+                 ("key", "start", "end", "date", "display", "day", "timespan")}
+        self.config = store.set_delivery(saved)
+        return slot
+
+    def _ensure_delivery(self, address: Optional[dict[str, Any]],
+                         slot_index: int) -> dict[str, Any]:
+        context = self._context(ADDRESS_CONTEXT_URL)
+        selected = self._selected_address(context)
+        timeslot = context.get("TimeSlot") or {}
+        if selected and timeslot.get("IsValid") and slot_index == 0:
+            return self._current_slot(context)
+        slots = self._prepare_delivery(address, selected)
+        index = max(slot_index, 0)
+        if index >= len(slots):
+            raise ApiError(
+                f"delivery slot {index + 1} is out of range; "
+                f"{len(slots)} slots are available (run `sklavenitis delivery`)")
+        return self._select_slot(slots[index])
+
     def add(self, sku: str, quantity: float = 1, *,
             address: Optional[dict[str, Any]] = None,
             slot_index: int = 0) -> dict[str, Any]:
-        """Add one SKU, walking the guest wizard when the site asks for it.
+        """Add one SKU, selecting the delivery address and slot first.
 
         ``slot_index`` is zero-based into the enabled slots, which are in
         chronological order; 0 is the nearest delivery date.
         """
         if quantity <= 0:
             raise ApiError("quantity must be greater than zero")
+        if self.authenticated_hint() and not self.is_logged_in():
+            # Do not let a stale account cookie turn an account mutation into
+            # a silent guest-cart write.
+            raise AuthError(
+                "an account session is stored but the site does not accept it; "
+                "run `sklavenitis auth status`, re-login if needed, or "
+                "`sklavenitis auth logout` to use a guest cart"
+            )
         address = address or store.get_address(self.config)
-        # `cart add` is additive. The site's own quantity box posts the new
-        # absolute quantity, so read the current line first.
-        state = self.cart_state()
-        entry = (state.get("Items") or {}).get(str(sku)) or {}
-        try:
-            current = float(entry.get("CartQuantity") or 0)
-        except (TypeError, ValueError):
-            current = 0.0
-        target = current + quantity
-        resp = self._cart_post({
-            "Action": "Update",
-            "CartItems[0][ProductSKU]": sku,
-            "CartItems[0][Quantity]": self._qty(target),
-        }, new=True)
-
-        guest_done = False
-        address_done = False
-        slot_done = False
-        chosen_slot: Optional[dict[str, Any]] = None
-        for _ in range(16):
-            if resp.is_json:
-                data = resp.json()
-                if parse.is_cart_result(data):
-                    if chosen_slot:
-                        self.config = store.set_delivery(chosen_slot)
-                    else:
-                        self.config = store.load_config()
-                    return self._cart_result(data)
-                if isinstance(data, dict) and data.get("Success"):
-                    resp = self._cart_get()
-                    continue
-                raise ApiError(f"add-to-cart failed: {data}")
-
-            page = resp.text
-            if parse.is_login_form(page):
-                if guest_done:
-                    raise AuthError(
-                        "the site wants a login before adding to the cart; "
-                        "run `sklavenitis auth login` or log in in a browser and import the cookie"
-                    )
-                if self.authenticated_hint():
-                    # A guest cart is the wrong target when the jar carries an
-                    # account session: the item can be discarded when the
-                    # account cart takes over. Fail instead of degrading
-                    # silently; `auth logout` is the explicit guest path.
-                    raise AuthError(
-                        "the site asked for a login even though an account session is stored; "
-                        "the cart was not changed. Run `sklavenitis auth status`, re-login if "
-                        "the session is stale, or `sklavenitis auth logout` to use a guest cart"
-                    )
-                guest_done = True
-                self._cart_post({"selectedAction": "ContinueAsGuest"},
-                                modal=True, noredirect=True)
-                resp = self._cart_get()
-                continue
-
-            if parse.is_address_form(page):
-                if address_done:
-                    raise ApiError("the delivery address was rejected; set a served address with `sklavenitis address set`")
-                if not address:
-                    raise AddressRequired(
-                        "a delivery address is required before the first add; "
-                        "run `sklavenitis address set '<street, city or postal code>'`"
-                    )
-                address_done = True
-                self._cart_post(self._address_form(address), noredirect=True)
-                resp = self._cart_get()
-                continue
-
-            if parse.is_slot_form(page):
-                if slot_done:
-                    raise ApiError("the delivery slot was rejected; retry with `sklavenitis delivery set <n>`")
-                slots = parse.parse_slots(page)
-                if not slots:
-                    raise ApiError("the site returned no available delivery slots for this address")
-                slot_index = max(slot_index, 0)
-                if slot_index >= len(slots):
-                    raise ApiError(
-                        f"delivery slot {slot_index + 1} is out of range; "
-                        f"{len(slots)} slots are available (run `sklavenitis delivery`)"
-                    )
-                chosen = slots[slot_index]
-                chosen_slot = chosen
-                fields = parse.slot_form_fields(page)
-                form = {
-                    "TimeSlotDate": chosen["start"],
-                    "TimeSlotDateTo": chosen["end"],
-                    **fields,
-                }
-                slot_done = True
-                self._cart_post(form, noredirect=True)
-                resp = self._cart_get()
-                continue
-
-            raise ApiError(f"unexpected add-to-cart response (HTTP {resp.status}): {page[:160]}")
-
-        raise ApiError("add-to-cart did not finish after 16 steps")
+        self._ensure_delivery(address, slot_index)
+        result = self._cart_mutation(CART_ADD_URL, [{
+            "id": None,
+            "SKU": sku,
+            "Quantity": quantity,
+            "Comments": "",
+            "List": json.dumps({"id": "search-results", "name": "search-results"}),
+        }])
+        final = self._sku_quantity(sku)
+        return {"ok": True, "sku": sku, "quantity": final,
+                "added_quantity": quantity, "items": result}
 
     # ----------------------------------------------------------------- address
     def address_search(self, term: str) -> list[dict[str, Any]]:
         if len(term.strip()) < 3:
             raise ApiError("address search needs at least 3 characters")
         r = self.session.get(
-            ADDRESS_SEARCH_URL + "?" + urllib.parse.urlencode({"term": term}),
+            ADDRESS_SEARCH_URL + "?" + urllib.parse.urlencode(
+                {"term": term, "languageId": LANGUAGE_ID}),
             headers=self.ajax(referer=BASE + "/"),
         )
         if not r.is_json:
-            raise ApiError(f"address search returned HTTP {r.status}")
+            raise ApiError(f"address search returned HTTP {r.status}: {r.text[:160]}")
         data = r.json()
-        if not isinstance(data, dict) or not data.get("Success"):
-            errors = (data or {}).get("Errors") if isinstance(data, dict) else None
-            message = ""
-            if errors:
-                message = "; ".join(str(e.get("Message") if isinstance(e, dict) else e) for e in errors)
-            raise ApiError(message or "address search failed")
-        return list(data.get("Response") or [])
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+        if isinstance(data, dict) and data.get("Success"):
+            return [item for item in data.get("Response") or [] if isinstance(item, dict)]
+        message = self._mutation_error(data) if isinstance(data, dict) else str(data)[:160]
+        raise ApiError(message or "address search failed")
 
     def address_details(self, place_id: str, description: str) -> dict[str, Any]:
         r = self.session.get(
-            ADDRESS_DETAILS_URL + "?" + urllib.parse.urlencode({"id": place_id, "text": description}),
+            ADDRESS_DETAILS_URL + "?" + urllib.parse.urlencode(
+                {"id": place_id, "text": description, "languageId": LANGUAGE_ID}),
             headers=self.ajax(referer=BASE + "/"),
         )
         if not r.is_json:
-            raise ApiError(f"address details returned HTTP {r.status}")
+            raise ApiError(f"address details returned HTTP {r.status}: {r.text[:160]}")
         data = r.json()
-        if not isinstance(data, dict) or not data.get("Success"):
-            raise ApiError("address details failed")
-        return data.get("Response") or {}
+        if isinstance(data, dict) and "Address" in data:
+            return data
+        if isinstance(data, dict) and data.get("Success"):
+            return data.get("Response") or {}
+        raise ApiError("address details failed")
+
+    def _select_address(self, address: dict[str, Any]) -> None:
+        def decimal(value: Any) -> str:
+            return greek_decimal(value) if value is not None else ""
+
+        form = {
+            "AddressString": str(address.get("label") or ""),
+            "Street": str(address.get("street") or ""),
+            "Number": str(address.get("number") or ""),
+            "City": str(address.get("location") or ""),
+            "ZipCode": str(address.get("zip") or ""),
+            "State": str(address.get("state") or ""),
+            "Latitude": decimal(address.get("latitude")),
+            "Longitude": decimal(address.get("longitude")),
+        }
+        r = self.session.post(
+            ADDRESS_SELECT_URL + "?step=Geocode",
+            form,
+            headers=self.ajax(modal=True, referer=self._referer()),
+        )
+        if r.status != 200 or "confirm-address-form" not in r.text:
+            raise ApiError("the site did not recognize the address")
+        r = self.session.post(
+            ADDRESS_SELECT_URL + "?step=ConfirmAddress",
+            {key: form[key] for key in
+             ("Street", "Number", "City", "ZipCode", "Latitude", "Longitude")},
+            headers=self.ajax(modal=True, referer=self._referer()),
+        )
+        if r.status != 200:
+            raise ApiError(f"the site rejected the address (HTTP {r.status})")
+        if (r.headers.get("X-FlowComplete") or "") == "AddressSelection":
+            return
+        context = self._context(ADDRESS_CONTEXT_URL, required=False)
+        if not self._selected_address(context):
+            raise ApiError("the site did not confirm the address")
 
     def set_address(self, query: str, *, pick: int = 1) -> dict[str, Any]:
         candidates = self.address_search(query)
@@ -617,7 +773,7 @@ class Api:
             "label": raw.get("AutocompleteFormattedAddress") or candidate["Description"],
             "street": raw.get("Street") or "",
             "number": raw.get("Number") or "",
-            "location": raw.get("Location") or "",
+            "location": raw.get("City") or "",
             "state": raw.get("State") or "",
             "country": raw.get("Country") or "Ελλάδα",
             "zip": str(raw.get("ZipCode")),
@@ -626,63 +782,45 @@ class Api:
             "place_id": candidate["ID"],
         }
         self.config = store.set_address(address)
-        # Set the server-side Zone/hub for this cookie jar too.
         zone_error = None
         try:
-            self.session.post(SLOT_CHANGE_URL, self._address_form(address),
-                              headers=self.ajax(noredirect=True, referer=BASE + "/"))
-        except _http.TransportError as exc:  # pragma: no cover - transport path
+            self._select_address(address)
+        except (ApiError, _http.TransportError) as exc:
             zone_error = str(exc)
         return {"address": address, "candidates": candidates, "zone_error": zone_error}
 
     # ----------------------------------------------------------------- delivery
-    def _slot_page(self) -> tuple[str, Optional[str]]:
-        r = self.session.get(SLOT_CHANGE_URL, headers=self.ajax(referer=self._referer()))
-        if r.is_json:
-            r = self.session.get(SLOT_CHANGE_URL, headers=self.ajax(referer=self._referer()))
-        if parse.is_address_form(r.text):
+    def _delivery_slots(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        context = self._context(ADDRESS_CONTEXT_URL)
+        selected = self._selected_address(context)
+        slots = parse.parse_timeslots(self._dpf_section("TimeslotModel"))
+        if not slots:
             address = store.get_address(self.config)
-            if not address:
-                raise AddressRequired(
-                    "set a delivery address first: `sklavenitis address set '<street, city or postal code>'`"
-                )
-            self.session.post(SLOT_CHANGE_URL, self._address_form(address),
-                              headers=self.ajax(noredirect=True, referer=BASE + "/"))
-            r = self.session.get(SLOT_CHANGE_URL, headers=self.ajax(referer=self._referer()))
-            if r.is_json:
-                r = self.session.get(SLOT_CHANGE_URL, headers=self.ajax(referer=self._referer()))
-        return r.text, parse.form_token(r.text)
+            slots = self._prepare_delivery(address, selected)
+            context = self._context(ADDRESS_CONTEXT_URL)
+        return slots, context
 
     def delivery(self) -> dict[str, Any]:
-        page, _token = self._slot_page()
-        slots = parse.parse_slots(page)
-        state = self.cart_state()
-        current = {
-            "info": state.get("SlotInfo"),
-            "day": state.get("SlotDay"),
-            "with_day": state.get("SlotInfoWithDay"),
-            "date": state.get("SlotDate"),
-            "hub": state.get("Hub"),
-        }
-        saved = store.get_delivery(self.config)
+        slots, context = self._delivery_slots()
+        selected = self._selected_address(context)
         return {
-            "current": current,
-            "saved": saved,
-            "address": state.get("FullAddressInfo") or state.get("AddressInfo"),
+            "current": self._current_slot(context),
+            "saved": store.get_delivery(self.config),
+            "address": selected.get("Text") if selected else None,
             "nearest": slots[0] if slots else None,
             "slots": slots,
         }
 
     def set_delivery(self, *, index: Optional[int] = None,
                      start: Optional[str] = None) -> dict[str, Any]:
-        page, token = self._slot_page()
-        slots = parse.parse_slots(page)
+        slots, _context = self._delivery_slots()
         if not slots:
             raise ApiError("no available delivery slots for this address")
         chosen = None
         if start:
             for slot in slots:
-                if start in (slot.get("start"), slot.get("display"), slot.get("timespan")):
+                if start in (slot.get("key"), slot.get("start"), slot.get("display"),
+                             slot.get("timespan")):
                     chosen = slot
                     break
             if chosen is None:
@@ -692,17 +830,5 @@ class Api:
             if i < 0 or i >= len(slots):
                 raise ApiError(f"slot number must be between 1 and {len(slots)}")
             chosen = slots[i]
-        form = {
-            "TimeSlotDate": chosen["start"],
-            "TimeSlotDateTo": chosen["end"],
-            "RequiresNotification": "False",
-            "Notification": "",
-        }
-        if token:
-            form["__RequestVerificationToken"] = token
-            self.session.post(SLOT_SELECT_URL, form,
-                              headers=self.ajax(noredirect=True, referer=self._referer()))
-        self.session.post(SLOT_CHANGE_URL, form,
-                          headers=self.ajax(noredirect=True, referer=self._referer()))
-        self.config = store.set_delivery(chosen)
+        self._select_slot(chosen)
         return {"selected": chosen, "slots": slots}

@@ -20,7 +20,6 @@ from .api import Api, ApiError, AddressRequired, AuthError, SORTS
 
 EMAIL_ENV = "SKLAVENITIS_EMAIL"
 PASSWORD_ENV = "SKLAVENITIS_PASSWORD"
-RECAPTCHA_ENV = "SKLAVENITIS_RECAPTCHA_TOKEN"
 
 
 class UsageError(RuntimeError):
@@ -48,11 +47,9 @@ def emit(data: Any, args: argparse.Namespace) -> None:
 def line_quantity(result: Any, fallback: Optional[float]) -> Optional[float]:
     """The final line quantity from the site's mutation response."""
     if isinstance(result, dict):
-        items = result.get("Items") or []
-        if items and isinstance(items[0], dict):
-            value = items[0].get("Quantity")
-            if isinstance(value, (int, float)):
-                return float(value)
+        value = result.get("quantity")
+        if isinstance(value, (int, float)):
+            return float(value)
     return fallback
 
 
@@ -325,9 +322,7 @@ def cmd_auth(args: argparse.Namespace) -> int:
             from .browser import browser_login
             data = browser_login(email, password, headless=args.headless)
         else:
-            token = args.recaptcha_token or os.environ.get(RECAPTCHA_ENV)
-            data = client.login(email, password, remember=args.remember,
-                                recaptcha_token=token)
+            data = client.login(email, password, remember=args.remember)
         if args.json:
             emit(data, args)
         else:
@@ -462,14 +457,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     al = auth_sub.add_parser("login", parents=[common], help="log in with email and password")
     al.add_argument("--email", default=None, help=f"or ${EMAIL_ENV}")
     al.add_argument("--password", default=None, help=f"or ${PASSWORD_ENV}")
-    al.add_argument("--recaptcha-token", default=None,
-                    help=f"reCAPTCHA v3 token for --direct (or ${RECAPTCHA_ENV})")
     mode = al.add_mutually_exclusive_group()
     mode.add_argument("--browser", dest="browser", action="store_true", default=True,
                       help="submit the real form with Playwright (default; "
                            "needs the optional browser extra)")
     mode.add_argument("--direct", dest="browser", action="store_false",
-                      help="post the form over HTTP instead (best-effort; may hit reCAPTCHA)")
+                      help="post the form over HTTP instead (best-effort; the site may challenge it)")
     al.add_argument("--headless", action="store_true",
                     help="with the browser form, run headless (default: headed)")
     al.add_argument("--no-remember", dest="remember", action="store_false",

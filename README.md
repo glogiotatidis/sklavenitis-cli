@@ -7,8 +7,8 @@
 [Sklavenitis.gr](https://www.sklavenitis.gr) in the terminal: product search, delivery slots, your
 real cart, and order history — guest or logged in. Search, cart, and orders are plain HTTP:
 the package talks to the site with `urllib` and parses its HTML with the standard library, with
-no API key and **no runtime dependencies**. Only the reCAPTCHA-protected sign-in form uses the
-optional Playwright extra.
+no API key and **no runtime dependencies**. Only the browser sign-in form uses the optional
+Playwright extra.
 
 The site requires a delivery address and a delivery slot before the first item lands in the cart.
 The CLI handles that: set an address once, then `cart add` defaults to the **nearest available
@@ -50,9 +50,10 @@ Credentials are never stored. `--email`/`--password` or `SKLAVENITIS_EMAIL`/`SKL
 avoid the prompt; the password flag is visible in the process list, so prefer the prompt or the
 environment.
 
-The login form runs **reCAPTCHA v3**, so `auth login` uses Playwright to submit the real form by
-default, verifies the protected order-history page, and stores the cookies. `--browser` is still
-accepted and is already the default. It needs the optional browser extra and a display:
+The sign-in form submits asynchronously and the site may challenge automated browsers, so
+`auth login` uses Playwright to submit the real form by default, verifies the protected
+order-history page, and stores the cookies. `--browser` is still accepted and is already the
+default. It needs the optional browser extra and a display:
 
 ```bash
 pip install playwright
@@ -62,16 +63,15 @@ sklavenitis auth login
 # no browser available: sklavenitis auth login --direct
 ```
 
-`auth login --direct` posts the form itself and accepts a fresh token with
-`--recaptcha-token` (or `SKLAVENITIS_RECAPTCHA_TOKEN`), but the site may reject it. `auth import`
-remains the manual fallback; imported cookies are validated against the protected order-history
-page before they replace the current jar.
+`auth login --direct` posts the form over HTTP; `auth import` remains the manual fallback.
+Imported cookies are validated against the protected order-history page before they replace the
+current jar.
 
 ## Search
 
 ```bash
 sklavenitis search "γάλα"                  # relevance, 10 results
-sklavenitis search "γάλα" -n 24            # one full page
+sklavenitis search "γάλα" -n 30            # one full page
 sklavenitis search "αλεύρι" -s cheapest    # price ascending
 sklavenitis search "καφές" --json          # machine readable, for assistants
 sklavenitis orders -n 10                   # order history (requires login)
@@ -79,8 +79,8 @@ sklavenitis orders -n 10 --json
 sklavenitis order <number>                 # one order with its products
 ```
 
-Sorts: `relevance`, `cheapest`, `expensive`, `name`, `unit`. The site serves 24 products per page;
-`-n` above 24 fetches the following pages.
+Sorts: `relevance`, `cheapest`, `expensive`, `name`, `unit`. The site serves 30 products per page;
+`-n` above 30 fetches the following pages.
 
 ## Cart
 
@@ -119,22 +119,25 @@ if the cart has none; the choice is also saved in `config.json`.
 {
   "authenticated": false,
   "address": "Ερμού 1, 10563",
-  "slot": {"info": "28/11/2026, 15:00 - 17:00", "day": "Σάββατο",
-           "with_day": "Σάββατο 28/11/2026, 15:00 - 17:00", "date": 1795870800000,
-           "hub": "Πειραιά"},
-  "summary": {"items": "2", "total": "3,78 €", "can_checkout": true,
-              "minimum_order_reached": false},
+  "slot": {"info": "15:00 - 17:00", "day": "28/11/2026",
+           "with_day": "28/11/2026, 15:00 - 17:00",
+           "date": "2026-11-28T15:00:00+02:00",
+           "end": "2026-11-28T17:00:00+02:00", "hub": "Πειραιά", "is_valid": true},
+  "summary": {"items": 2, "total": "3,78 €", "can_checkout": null,
+              "minimum_order_reached": null},
   "items": [{"sku": "1709870", "product_id": 273610, "name": "...", "quantity": 2.0,
              "unit_price": 1.89, "line_total": 3.78, "url": "https://..."}]
 }
 ```
 
 `cart add|set|remove|clear` → `{ok, action, sku, quantity, result, cart}`, where `result` is the
-site's own mutation response and `cart` is the document above. `quantity` is the **final** line
-quantity (`0` for remove, `null` for clear); `cart add` also reports `added_quantity`, the amount
-requested. Adding 2 to a line already at 1 yields `quantity: 3`.
+normalized mutation result (`cart add` also carries the site's item array) and `cart` is the
+document above. `quantity` is the **final** line quantity (`0` for remove, `null` for clear);
+`cart add` also reports `added_quantity`, the amount requested. Adding 2 to a line already at 1
+yields `quantity: 3`.
 
-`delivery` → `{current, saved, address, nearest, slots: [{start, end, display, date, timespan}]}`.
+`delivery` →
+`{current, saved, address, nearest, slots: [{key, start, end, display, date, day, timespan}]}`.
 `nearest` is `slots[0]`, in chronological order.
 
 `orders` → `{count, orders: [{number, date, total, status, detail_url, items}], has_more}`. It
@@ -153,22 +156,24 @@ exits `1`.
 
 ## Notes that cost time to learn
 
-- Search is server-rendered HTML at `/apotelesmata-anazitisis/?Query=…&sortby=…&pg=…`; there is no
-  JSON search endpoint. 24 products per page, total from the `N από τα M` counter.
-- A guest's first add is a wizard: login modal → `selectedAction=ContinueAsGuest` → address →
-  delivery slot → add. The CLI follows it with `X-UserFlow-New`, `X-NoRedirect` and the site's
-  bracketed form keys.
-- Cart quantities are **absolute**. `Action=Update` sets a line; `Action=Remove` needs
-  `CartItems[0][Quantity]=0`.
-- The address form posts Greek-locale coordinates (`37,9755972`, comma decimal), not `37.9755972`.
-- Address lookup is `GET /api/Address/Search?term=…` then `GET /api/Address/Details?id=…&text=…`;
-  `ZipCodeServed` must be true.
-- Selecting a delivery slot is two posts: `TimeSlotChangeUserFlow.TimeSlotSelection/` with the
-  antiforgery token, then `TimeSlotChangeUserFlow.Index/` to confirm.
-- The login form is reCAPTCHA v3 (`grecaptcha.execute`). Direct HTTP login is best-effort even with
-  a fresh token, so `auth login` submits the real form with Playwright by default (`--direct` is the
-  HTTP path; `--browser` is still accepted and is the default). The daily job uses that command, so
-  the same login path is tested locally and in CI.
+- Search is server-rendered HTML at `/apotelesmata-anazitisis/?q=…&srt=…&pg=…`; there is no JSON
+  search endpoint. 30 products per page; the total is the `remain` counter.
+- The first add selects a delivery address and slot through the site's `DeliveryPickupFlow`
+  stateful form: `MethodModel` → `AddressModel` (geocode, then confirm) → `TimeslotModel`. Only
+  then does `/$component/CartAdd/` accept the item. `cart add` selects the nearest slot; `--slot N`
+  picks another.
+- Cart mutations are JSON array posts: `CartAdd` is **additive**; `CartUpdate` sets the absolute
+  quantity; `CartRemove` takes just the SKU.
+- Address selection posts Greek-locale coordinates (`37,9755972`, comma decimal), not
+  `37.9755972`.
+- Address lookup is `GET /api/Address/Search?term=…&languageId=4` then
+  `GET /api/Address/Details?id=…&text=…&languageId=4`; `ZipCodeServed` must be true.
+- Login posts the component form to `/$component/AccountLogin/`; logout is `POST /account/logout/`.
+  The order history lives at `/account/my-orders/`.
+- The sign-in form submits asynchronously and may be challenged, so `auth login` submits the real
+  form with Playwright by default (`--direct` is the HTTP path; `--browser` is still accepted and is
+  the default). The daily job uses that command, so the same login path is tested locally and in
+  CI.
 - Sklavenitis sits behind Akamai. From GitHub-hosted runners, `curl` with a Firefox UA still gets
   HTTP 403, while Python `urllib` with the same UA gets 200; a UA with a custom suffix such as
   `sklavenitis-cli/0.1.0` is also rejected. That is why `_http.UA` is a plain browser string with

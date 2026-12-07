@@ -1,4 +1,4 @@
-"""Offline tests for the cart wizard and payloads, with a scripted session."""
+"""Offline tests for the cart mutations, delivery flow, and auth, with a scripted session."""
 from __future__ import annotations
 
 import json
@@ -8,21 +8,11 @@ import pytest
 
 from sklavenitis_cli import api, _http, store
 
-SLOT_HTML = """
-<form id="promptslotselection">
-  <input type="hidden" name="RequiresNotification" value="True" />
-  <input type="hidden" name="Notification" value="some products may differ" />
-  <div class="date__hours">
-    <div class="date__box date__hour date__disabled hours_4"></div>
-    <div class="date__box date__hour hours_14"
-         data-starttime="2026-11-28 07:00:00"
-         data-endtime="2026-11-28 09:00:00"
-         data-display="Σάββατο 28 Νοεμβρίου 2026, 07:00 - 09:00"></div>
-    <div class="date__box date__hour hours_14"
-         data-starttime="2026-11-28 09:00:00"
-         data-endtime="2026-11-28 11:00:00"
-         data-display="Σάββατο 28 Νοεμβρίου 2026, 09:00 - 11:00"></div>
-  </div>
+TIMESLOT_HTML = """
+<form data-role="form-step" data-section-name="TimeslotModel">
+  <input aria-label="Σάββατο 28 Νοεμβρίου, 07:00 - 09:00"
+         name="TimeslotModel.SlotKey" type="radio"
+         value="Local_4_20261128_07:00_09:00" />
 </form>
 """
 
@@ -62,13 +52,13 @@ class FakeSession:
         return None
 
 
-def html(body: str) -> _http.Response:
-    return _http.Response(200, {"content-type": "text/html; charset=utf-8"}, body, api.ADD_URL)
+def html(body: str, url: str = api.BASE + "/", headers: Optional[dict[str, str]] = None) -> _http.Response:
+    return _http.Response(200, headers or {"content-type": "text/html; charset=utf-8"}, body, url)
 
 
-def made(**payload: Any) -> _http.Response:
+def made(data: Any, url: str = api.BASE + "/") -> _http.Response:
     return _http.Response(200, {"content-type": "application/json; charset=utf-8"},
-                          json.dumps(payload), api.ADD_URL)
+                          json.dumps(data), url)
 
 
 def client_with(responses: list[_http.Response]) -> api.Api:
@@ -77,123 +67,201 @@ def client_with(responses: list[_http.Response]) -> api.Api:
     return client
 
 
-def test_logged_in_add_reads_current_quantity(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    state = made(Items={"111111": {"CartQuantity": "1.00"}})
-    success = made(UpdateCart=True, Result=2, CartAction=1,
-                   Items=[{"ProductSKU": "111111", "Quantity": 3, "IsValid": True}])
-    client = client_with([state, success])
-    data = client.add("111111", 2, address=ADDRESS)
-    assert data["UpdateCart"] is True
-    calls = client.session.calls  # type: ignore[attr-defined]
-    assert calls[0][0] == "POST" and calls[0][1] == api.CART_CONTEXT_URL
-    method, url, form, _ = calls[1]
-    assert method == "POST" and url == api.ADD_URL
-    assert form == {
-        "Action": "Update",
-        "CartItems[0][ProductSKU]": "111111",
-        "CartItems[0][Quantity]": "3",
+def delivery_context(valid: bool = True) -> dict[str, Any]:
+    return {
+        "Addresses": [{"Selected": True, "Text": "TEST STREET 1, TEST CITY, 10000",
+                       "Value": "-1", "Lat": 37.9755972, "Lon": 23.7335539}],
+        "TimeSlot": {
+            "IsValid": valid,
+            "Starts": "2026-11-28T07:00:00+02:00" if valid else None,
+            "Ends": "2026-11-28T09:00:00+02:00" if valid else None,
+        },
+        "Hub": {"Name": "Πειραιά", "Label": "Κέντρο Διανομής Παραγγελιών Πειραιά"},
     }
 
 
-def test_authenticated_add_refuses_guest_fallback(tmp_path, monkeypatch) -> None:
+def test_add_with_valid_delivery_posts_cart_add(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
     client = client_with([
-        made(Items={}),                                      # current cart quantity
-        html('<form id="Login"></form>'),                    # add -> login modal
+        made(delivery_context()),
+        made([{"SKU": "111111", "Quantity": 2}]),
+        made({"Items": {"111111": {"Quantity": 3.0}}}),
     ])
-    client.session.cookie = lambda name: "session" if name == api.AUTH_COOKIE else None  # type: ignore[method-assign]
-
-    with pytest.raises(api.AuthError, match="cart was not changed"):
-        client.add("111111", 1, address=ADDRESS)
-
+    data = client.add("111111", 2, address=ADDRESS)
+    assert data["quantity"] == 3.0
     calls = client.session.calls  # type: ignore[attr-defined]
-    assert not any(call[2] == {"selectedAction": "ContinueAsGuest"} for call in calls)
-    assert [call[0] for call in calls] == ["POST", "POST"]
+    assert calls[0][1] == api.ADDRESS_CONTEXT_URL
+    method, url, _form, kwargs = calls[1]
+    assert method == "POST" and url == api.CART_ADD_URL
+    payload = kwargs["json_body"]
+    assert payload[0]["SKU"] == "111111"
+    assert payload[0]["Quantity"] == 2
+    assert calls[2][1] == api.CART_CONTEXT_URL
 
 
-def test_guest_wizard_walks_login_address_slot_then_add(tmp_path, monkeypatch) -> None:
+def test_guest_add_prepares_address_and_nearest_slot(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
     client = client_with([
-        made(Items={}),                                      # current cart quantity
-        html('<form id="Login"></form>'),                    # add -> login modal
-        html('<form id="Login"></form>'),                    # continue as guest
-        html('<form class="zipCode"><input data-role-addressform="ZipCode" /></form>'),  # GET -> address
-        html('<form class="zipCode"></form>'),               # POST address
-        html(SLOT_HTML),                                      # GET -> slots
-        html(SLOT_HTML),                                      # POST slot
-        made(Success=True),                                   # GET -> pending
-        made(UpdateCart=True, Result=2, CartAction=1,
-             Items=[{"ProductSKU": "111111", "Quantity": 1, "IsValid": True}]),
+        made({"Addresses": [], "TimeSlot": {"IsValid": False}}),
+        made({"Success": True, "ActiveSection": "AddressModel"}),
+        made({"Success": True, "ActiveSection": "AddressModel"}),
+        made({"Success": True, "ActiveSection": "TimeslotModel"}),
+        made({"TimeslotModel": TIMESLOT_HTML}),
+        made({"Success": True, "IsComplete": True}),
+        made(delivery_context()),
+        made([{"SKU": "111111", "Quantity": 1}]),
+        made({"Items": {"111111": {"Quantity": 1.0}}}),
     ])
-
     data = client.add("111111", 1, address=ADDRESS)
-    assert data["UpdateCart"] is True
+    assert data["quantity"] == 1.0
     calls = client.session.calls  # type: ignore[attr-defined]
-    assert calls[1][2]["Action"] == "Update"
-    assert calls[2][2] == {"selectedAction": "ContinueAsGuest"}
-    address_form = calls[4][2]
-    assert address_form["ZipCode"] == "10000"
-    assert address_form["Latitude"] == "37,9755972"
-    assert address_form["Longitude"] == "23,7335539"
-    slot_form = calls[6][2]
-    assert slot_form["TimeSlotDate"] == "2026-11-28 07:00:00"      # disabled slot skipped
-    assert slot_form["TimeSlotDateTo"] == "2026-11-28 09:00:00"
-    assert slot_form["RequiresNotification"] == "True"
+    assert calls[1][2] == {"MethodModel.Method": "Deliver"}
+    geocode = calls[2][2]
+    assert geocode["AddressModel.Phase"] == "Geocode"
+    assert geocode["AddressModel.Latitude"] == "37,9755972"
+    assert geocode["AddressModel.Longitude"] == "23,7335539"
+    confirm = calls[3][2]
+    assert confirm["AddressModel.Phase"] == "Confirm"
+    assert confirm["AddressModel.StreetWithNumber"] == "TEST STREET 1"
+    assert calls[5][2] == {"TimeslotModel.SlotKey": "Local_4_20261128_07:00_09:00"}
+    payload = calls[7][3]["json_body"]
+    assert payload[0]["Quantity"] == 1
     assert store.get_delivery()["start"] == "2026-11-28 07:00:00"
 
 
+def test_authenticated_add_refuses_a_stale_session(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    login = html("<html>login</html>",
+                 url="https://www.sklavenitis.gr/account/login/")
+    client = client_with([login])
+    client.session.cookie = (  # type: ignore[method-assign]
+        lambda name: "session" if name == api.AUTH_COOKIE else None)
+    with pytest.raises(api.AuthError, match="account session"):
+        client.add("111111", 1, address=ADDRESS)
+    calls = client.session.calls  # type: ignore[attr-defined]
+    assert [call[0] for call in calls] == ["GET"]
+
+
+def test_set_quantity_posts_cart_update(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    client = client_with([
+        made([{"SKU": "111111", "Quantity": 2}]),
+        made({"Items": {"111111": {"Quantity": 2.0}}}),
+    ])
+    data = client.set_quantity("111111", 2)
+    assert data["quantity"] == 2.0
+    method, url, _form, kwargs = client.session.calls[0]  # type: ignore[attr-defined]
+    assert method == "POST" and url == api.CART_UPDATE_URL
+    assert kwargs["json_body"] == [{"SKU": "111111", "Quantity": 2}]
+
+
+def test_remove_posts_cart_remove(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    client = client_with([made([])])
+    data = client.remove("111111")
+    assert data["quantity"] == 0
+    method, url, _form, kwargs = client.session.calls[0]  # type: ignore[attr-defined]
+    assert method == "POST" and url == api.CART_REMOVE_URL
+    assert kwargs["json_body"] == [{"SKU": "111111"}]
+
+
+def test_set_quantity_zero_delegates_to_remove(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    client = client_with([made([])])
+    client.set_quantity("111111", 0)
+    assert client.session.calls[0][1] == api.CART_REMOVE_URL  # type: ignore[attr-defined]
+
+
+def test_address_search_uses_language_id(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    client = client_with([
+        made([{"ID": "place", "Description": "TEST STREET 1, TEST CITY, Ελλάδα"}]),
+        made({"Address": {"Street": "TEST STREET", "Number": "1", "ZipCode": "10000",
+                          "City": "TEST CITY", "Latitude": 37.9755972,
+                          "Longitude": 23.7335539},
+              "ZipCodeServed": True}),
+        html('<form id="ConfirmAddressForm" class="confirm-address-form"></form>'),
+        _http.Response(200, {"content-type": "text/html", "X-FlowComplete": "AddressSelection"},
+                       "", api.ADDRESS_SELECT_URL),
+    ])
+    data = client.set_address("TEST STREET 1")
+    assert data["zone_error"] is None
+    search_url = client.session.calls[0][1]  # type: ignore[attr-defined]
+    assert "languageId=4" in search_url
+    detail_url = client.session.calls[1][1]  # type: ignore[attr-defined]
+    assert "languageId=4" in detail_url
+    assert client.session.calls[2][2]["Latitude"] == "37,9755972"  # type: ignore[attr-defined]
+    assert store.get_address()["zip"] == "10000"
+
+
+def test_login_posts_the_component_form(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    orders = html("<html>orders</html>", url=api.ORDERS_URL)
+    client = client_with([
+        html("<html>login page</html>", url=api.LOGIN_PAGE_URL),
+        made({"RedirectUrl": "/account/my-orders/"}),
+        orders,
+    ])
+    data = client.login("user@example.invalid", "secret")
+    assert data["authenticated"] is True
+    form = client.session.calls[1][2]  # type: ignore[attr-defined]
+    assert form == {"Email": "user@example.invalid", "Password": "secret",
+                    "RememberMe": "true"}
+
+
+def test_login_reports_the_site_error(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    page = '<div id="login-error-page">Το email ή ο κωδικός δεν είναι σωστά</div>'
+    client = client_with([
+        html("<html>login page</html>", url=api.LOGIN_PAGE_URL),
+        html(page, url=api.LOGIN_URL),
+    ])
+    with pytest.raises(api.AuthError, match="κωδικός"):
+        client.login("user@example.invalid", "wrong")
+
+
 ORDER_TABLE_ONE = """
-<table class="table-order">
-  <tbody><tr>
-    <td><div class="table-order__title">Κωδικός Παραγγελίας</div>
-        <a href="/account/istoriko-paraggelion/?OrderNumber=AAAAAAAAAAAA">AAAAAAAAAAAA</a></td>
+<table class="recentOrders"><tbody>
+  <tr class="recentOrders__row--delivered">
     <td><div class="date-time">26/11/2026</div></td>
-    <td><address>TEST</address></td>
-    <td><div class="table-order__price price">10,00 €</div></td>
-    <td><span>Ολοκληρώθηκε</span></td>
-    <td><span>repeat</span></td>
-  </tr></tbody>
-</table>
+    <td><a href="/account/my-orders/AAAAAAAAAAAA/" class="view-order">AAAAAAAAAAAA</a></td>
+    <td><span class="recentOrders__status">Ολοκληρώθηκε</span></td>
+    <td><span class="price">10,00 €</span></td>
+  </tr>
+</tbody></table>
 """
 
 ORDER_TABLE_TWO = """
-<table class="table-order">
-  <tbody><tr>
-    <td><div class="table-order__title">Κωδικός Παραγγελίας</div>
-        <a href="/account/istoriko-paraggelion/?OrderNumber=BBBBBBBBBBBB">BBBBBBBBBBBB</a></td>
+<table class="recentOrders"><tbody>
+  <tr class="recentOrders__row--delivered">
     <td><div class="date-time">20/11/2026</div></td>
-    <td><address>TEST</address></td>
-    <td><div class="table-order__price price">5,00 €</div></td>
-    <td><span>Ολοκληρώθηκε</span></td>
-    <td><span>repeat</span></td>
-  </tr></tbody>
-</table>
+    <td><a href="/account/my-orders/BBBBBBBBBBBB/" class="view-order">BBBBBBBBBBBB</a></td>
+    <td><span class="recentOrders__status">Ολοκληρώθηκε</span></td>
+    <td><span class="price">5,00 €</span></td>
+  </tr>
+</tbody></table>
 """
 
 ORDER_DETAIL = """
-<div class="order-header">
-  <div class="order-header__left"><div class="date-time">26/11/2026</div></div>
-  <div class="order-header__center"><div class="order-number">AAAAAAAAAAAA</div>
-    <div class="status">Ολοκληρώθηκε</div></div>
-  <div class="order-header__right"><div class="price">10,00 €</div></div>
-</div>
-<section class="cart history"><table><tbody>
-  <tr class="product horizontal-products__tr">
-    <td class="product-td"><h4 class="horizontal-products__title">
-      <a href="/p/test-111111/">TEST ONE</a></h4></td>
-    <td class="quant-td"><div class="quantTxt">1 τεμ.</div></td>
-    <td class="priceWrp"><div class="price">1,89 €</div></td>
-  </tr>
-</tbody></table></section>
+<div class="pageTitle"><h1>Παραγγελία AAAAAAAAAAAA</h1>
+  <div class="orderStatus">Ολοκληρώθηκε</div></div>
+<table class="basketTable basketTable--orderHistory"><tbody>
+  <tr class="basketTable__row"><td>
+    <div class="product extras-container"><div class="product__inner">
+      <a href="/p/test-111111/" class="product__title">TEST ONE</a>
+      <span class="quantity">1 τεμ.</span>
+      <div class="priceContainer"><div class="priceContainer__price">1,89€</div></div>
+    </div></div>
+  </td></tr>
+</tbody></table>
+<p class="orderSum">Σύνολο Παραγγελίας: 1,89 €</p>
 """
 
 
 def test_orders_paginates(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    first = _http.Response(200, {"content-type": "text/html"}, ORDER_TABLE_ONE, api.ORDERS_URL)
-    second = _http.Response(200, {"content-type": "text/html"}, ORDER_TABLE_TWO,
-                            api.ORDERS_URL + "?pg=2")
+    first = html(ORDER_TABLE_ONE, url=api.ORDERS_URL)
+    second = html(ORDER_TABLE_TWO, url=api.ORDERS_URL + "?pg=2")
     client = client_with([first, second])
     data = client.orders(limit=2)
     assert [o["number"] for o in data["orders"]] == ["AAAAAAAAAAAA", "BBBBBBBBBBBB"]
@@ -203,8 +271,7 @@ def test_orders_paginates(tmp_path, monkeypatch) -> None:
 
 def test_order_detail_fetches_by_number(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    detail = _http.Response(200, {"content-type": "text/html"}, ORDER_DETAIL,
-                            api.ORDERS_URL + "?OrderNumber=AAAAAAAAAAAA")
+    detail = html(ORDER_DETAIL, url=api.ORDERS_URL + "?OrderNumber=AAAAAAAAAAAA")
     client = client_with([detail])
     data = client.order("AAAAAAAAAAAA")
     assert data["order"]["number"] == "AAAAAAAAAAAA"
@@ -216,77 +283,29 @@ def test_order_detail_fetches_by_number(tmp_path, monkeypatch) -> None:
 
 def test_orders_requires_login(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    redirect = _http.Response(200, {"content-type": "text/html"}, "<html>login</html>",
-                              "https://www.sklavenitis.gr/account/signin-register/")
-    client = client_with([redirect])
+    login = html("<html>login</html>", url=api.LOGIN_PAGE_URL)
+    client = client_with([login])
     with pytest.raises(api.AuthError):
         client.orders()
 
 
 def test_auth_status_uses_the_protected_order_page(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    page = _http.Response(200, {"content-type": "text/html"}, "<html>orders</html>",
-                          api.ORDERS_URL)
-    client = client_with([page])
+    client = client_with([html("<html>orders</html>", url=api.ORDERS_URL)])
     assert client.is_logged_in() is True
     assert client.session.calls[0][1] == api.ORDERS_URL  # type: ignore[attr-defined]
 
 
 def test_auth_status_rejects_the_signin_page(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    page = _http.Response(200, {"content-type": "text/html"}, "<html>signin</html>",
-                          "https://www.sklavenitis.gr/account/signin-register/")
-    client = client_with([page])
+    client = client_with([html("<html>signin</html>", url=api.LOGIN_PAGE_URL)])
     assert client.is_logged_in() is False
 
 
 def test_auth_status_rejects_the_home_redirect(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    page = _http.Response(200, {"content-type": "text/html"}, "<html>home</html>",
-                          "https://www.sklavenitis.gr/")
-    client = client_with([page])
+    client = client_with([html("<html>home</html>", url=api.BASE + "/")])
     assert client.is_logged_in() is False
-
-
-def test_login_posts_the_site_form(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    login_html = '<form id="Login"><input name="__RequestVerificationToken" type="hidden" value="tok" /></form>'
-    account = _http.Response(200, {"content-type": "text/html"},
-                             "<html>orders</html>", api.ORDERS_URL)
-    client = client_with([
-        html("<html>home</html>"),
-        html(login_html),
-        made(Success=True),
-        account,
-    ])
-    data = client.login("user@example.invalid", "secret")
-    assert data["authenticated"] is True
-    form = client.session.calls[2][2]  # type: ignore[attr-defined]
-    assert form["__RequestVerificationToken"] == "tok"
-    assert form["FormName"] == "Login"
-    assert form["Email"] == "user@example.invalid"
-    assert form["Password"] == "secret"
-
-
-def test_remove_uses_zero_quantity(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    client = client_with([
-        made(UpdateCart=True, Result=2, CartAction=2,
-             Items=[{"ProductSKU": "111111", "Quantity": 0, "IsValid": True}]),
-    ])
-    client.remove("111111")
-    _, _, form, _ = client.session.calls[0]  # type: ignore[attr-defined]
-    assert form["Action"] == "Remove"
-    assert form["CartItems[0][Quantity]"] == "0"
-
-
-def test_set_quantity_zero_delegates_to_remove(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
-    client = client_with([
-        made(UpdateCart=True, Result=2, CartAction=2, Items=[]),
-    ])
-    client.set_quantity("111111", 0)
-    assert client.session.calls[0][2]["Action"] == "Remove"  # type: ignore[attr-defined]
 
 
 def test_resolve_sku() -> None:
