@@ -129,6 +129,39 @@ def test_guest_add_prepares_address_and_nearest_slot(tmp_path, monkeypatch) -> N
     assert store.get_delivery()["start"] == "2026-11-28 07:00:00"
 
 
+SAVED_ADDRESS_SECTION = (
+    '<div data-plugin-dpfaddresscrud="{&quot;ApplySavedAddressUrl&quot;:'
+    '&quot;/$component/ApplySavedAddress/&quot;}"></div>'
+)
+
+
+def test_authenticated_add_applies_a_saved_address(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
+    client = client_with([
+        made({"Addresses": [{"Selected": True, "Value": "42", "Text": "TEST STREET 1, TEST CITY, 10000",
+                             "Lat": 37.9755972, "Lon": 23.7335539}],
+              "TimeSlot": {"IsValid": False}}),
+        made({"Success": True, "ActiveSection": "SavedAddressModel"}),
+        made({"Addresses": [{"Selected": True, "Value": "42",
+                             "Text": "TEST STREET 1, TEST CITY, 10000"}],
+              "TimeSlot": {"IsValid": False}}),
+        made({"SavedAddressModel": SAVED_ADDRESS_SECTION}),
+        made({"success": True, "activeSection": "TimeslotModel"}),
+        made({"TimeslotModel": TIMESLOT_HTML}),
+        made({"Success": True, "IsComplete": True}),
+        made(delivery_context()),
+        made([{"SKU": "111111", "Quantity": 1}]),
+        made({"Items": {"111111": {"Quantity": 1.0}}}),
+    ])
+    data = client.add("111111", 1)
+    assert data["quantity"] == 1.0
+    calls = client.session.calls  # type: ignore[attr-defined]
+    apply_url = calls[4][1]
+    assert apply_url.startswith(api.BASE + "/$component/ApplySavedAddress/")
+    assert "addressId=42" in apply_url
+    assert calls[6][2] == {"TimeslotModel.SlotKey": "Local_4_20261128_07:00_09:00"}
+
+
 def test_authenticated_add_refuses_a_stale_session(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("SKLAVENITIS_CONFIG_DIR", str(tmp_path))
     login = html("<html>login</html>",

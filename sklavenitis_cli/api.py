@@ -13,6 +13,7 @@ Everything here was verified against the live site. The important details:
 """
 from __future__ import annotations
 
+import html as html_mod
 import json
 import re
 import urllib.parse
@@ -599,10 +600,73 @@ class Api:
         if r.status >= 400:
             raise ApiError(f"the site rejected the saved address (HTTP {r.status})")
 
+    @staticmethod
+    def _apply_saved_address_url(section: str) -> Optional[str]:
+        m = re.search(
+            r"""ApplySavedAddressUrl(?:&quot;|["'])\s*:\s*(?:&quot;|["'])([^"'&]+)""",
+            section)
+        return html_mod.unescape(m.group(1)) if m else None
+
+    @staticmethod
+    def _saved_address_form_fields(section: str,
+                                   context: dict[str, Any]) -> dict[str, str]:
+        selected = Api._selected_address(context) or {}
+        chosen_value = str(selected.get("Value") or "")
+        fields: dict[str, str] = {}
+        radios: dict[str, list[tuple[str, bool]]] = {}
+        for m in re.finditer(r"<input\b[^>]*>", section, re.S | re.I):
+            tag = m.group(0)
+            name = parse.attr(tag, "name")
+            if not name:
+                continue
+            kind = (parse.attr(tag, "type") or "").lower()
+            value = parse.attr(tag, "value") or ""
+            if kind == "radio":
+                radios.setdefault(name, []).append((value, "checked" in tag.lower()))
+            elif kind not in ("submit", "button"):
+                fields[name] = value
+        groups = {name: options for name, options in radios.items()
+                  if "address" in name.lower()}
+        if not groups:
+            groups = {name: options for name, options in radios.items()
+                      if len(options) > 1}
+        for name, options in groups.items():
+            values = [value for value, _checked in options]
+            pick = chosen_value if chosen_value in values else None
+            if pick is None:
+                pick = next((value for value, checked in options if checked), values[0])
+            fields[name] = pick
+        return fields
+
+    def _advance_saved_address(self, context: dict[str, Any]) -> dict[str, Any]:
+        section = self._dpf_section("SavedAddressModel")
+        url = self._apply_saved_address_url(section)
+        selected = self._selected_address(context)
+        if url and selected:
+            url = urllib.parse.urljoin(BASE + "/", url)
+            r = self.session.post(
+                url + "?" + urllib.parse.urlencode(
+                    {"addressId": str(selected.get("Value") or "")}),
+                {},
+                headers=self.ajax(referer=self._referer()),
+            )
+            if r.is_json:
+                data = r.json()
+                if isinstance(data, dict) and data.get("success") and data.get("activeSection"):
+                    return {"Success": True, "IsComplete": False,
+                            "ActiveSection": data["activeSection"]}
+        fields = self._saved_address_form_fields(section, context)
+        if not fields:
+            raise ApiError("the site did not expose a saved delivery address")
+        return self._dpf_submit("SavedAddressModel", fields)
+
     def _prepare_delivery(self, address: Optional[dict[str, Any]],
                           selected: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
-        if address:
-            self._dpf_submit("MethodModel", {"MethodModel.Method": "Deliver"})
+        method = self._dpf_submit("MethodModel", {"MethodModel.Method": "Deliver"})
+        if method.get("ActiveSection") == "SavedAddressModel":
+            context = self._context(ADDRESS_CONTEXT_URL)
+            result = self._advance_saved_address(context)
+        elif address:
             self._dpf_submit("AddressModel", self._address_fields(address, "Geocode"))
             result = self._dpf_submit(
                 "AddressModel", self._address_fields(address, "Confirm", confirm=True))
@@ -611,7 +675,6 @@ class Api:
                 self._select_saved_address(selected)
             except (ApiError, _http.TransportError):
                 pass
-            self._dpf_submit("MethodModel", {"MethodModel.Method": "Deliver"})
             fields = self._saved_address_fields(selected)
             result = self._dpf_submit("AddressModel", fields)
             if not result.get("IsComplete") and result.get("ActiveSection") == "AddressModel":
