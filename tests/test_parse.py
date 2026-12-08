@@ -246,6 +246,7 @@ def test_order_table_rows() -> None:
     order = orders[0]
     assert order["number"] == "ABCDEF123456"
     assert order["date"] == "17/11/2026"
+    assert order["date_iso"] == "2026-11-17"
     assert order["total"] == "45,20 €"
     assert order["status"] == "Έχει παραδοθεί"
     assert order["detail_url"].endswith("OrderNumber=ABCDEF123456")
@@ -258,6 +259,7 @@ def test_recent_orders_table() -> None:
     order = orders[0]
     assert order["number"] == "ABCDEF123456"
     assert order["date"] == "17/11/2026"
+    assert order["date_iso"] == "2026-11-17"
     assert order["total"] == "45,20 €"
     assert order["status"] == "Έχει παραδοθεί"
     assert order["detail_url"].endswith("/account/my-orders/ABCDEF123456/")
@@ -273,14 +275,16 @@ def test_new_order_detail_page() -> None:
     assert item["name"] == "TEST PRODUCT ONE"
     assert item["sku"] == "111111"
     assert item["quantity"] == 2
-    assert item["unit_price"] == 1.89
-    assert item["line_total"] == 3.78
+    # The tile shows the unit price; the line is unit × quantity.
+    assert item["unit_price"] == 3.78
+    assert item["line_total"] == 7.56
 
 
 def test_order_detail_items() -> None:
     order = parse.parse_order_detail(ORDER_DETAIL_PAGE)
     assert order["number"] == "ABCDEF123456"
     assert order["date"] == "17/11/2026"
+    assert order["date_iso"] == "2026-11-17"
     assert order["total"] == "45,20 €"
     assert order["status"] == "Έχει παραδοθεί"
     assert len(order["items"]) == 2
@@ -307,6 +311,17 @@ def test_greek_number() -> None:
     assert parse.greek_number("1.234,56 €") == 1234.56
     assert parse.greek_number("1,89") == 1.89
     assert parse.greek_number("—") is None
+
+
+def test_iso_date_accepts_every_format_the_pages_use() -> None:
+    # History table, detail header, JSON timestamp, already-ISO.
+    assert parse.iso_date("17/11/26, 14:00-16:00") == "2026-11-17"
+    assert parse.iso_date("17/11/2026") == "2026-11-17"
+    assert parse.iso_date("9 Δεκεμβρίου 2026") == "2026-12-09"
+    assert parse.iso_date("17 Νοεμβρίου 2026") == "2026-11-17"
+    assert parse.iso_date("2026-12-09 19:00:00") == "2026-12-09"
+    assert parse.iso_date("") is None
+    assert parse.iso_date("Σε αναμονή") is None
 
 
 # Markup copied from the 2026 eDelivery site: the list links to
@@ -426,6 +441,7 @@ def test_recent_orders_detail_link_resolves_to_the_order_number() -> None:
     order = orders[0]
     assert order["number"] == "CBFE4FA4B02B"
     assert order["date"] == "17/11/26, 14:00-16:00"
+    assert order["date_iso"] == "2026-11-17"
     assert order["total"] == "114,00 €"
     assert order["status"] == "Παραδόθηκε"
     assert order["detail_url"].endswith("orderNumber=CBFE4FA4B02B")
@@ -435,6 +451,7 @@ def test_order_detail_header_ignores_embedded_totals() -> None:
     order = parse.parse_order_detail(LIVE_ORDER_DETAIL_PAGE)
     assert order["number"] == "CBFE4FA4B02B"
     assert order["date"] == "17 Νοεμβρίου 2026"
+    assert order["date_iso"] == "2026-11-17"
     assert order["total"] == "114,00 €"
     assert order["status"] == "Παραδόθηκε"
 
@@ -448,5 +465,35 @@ def test_order_detail_items_come_from_their_own_cells() -> None:
     assert first["line_total"] == 1.23
     assert second["quantity"] == 2
     # The last row must not swallow the order total that follows the grid.
-    assert second["line_total"] == 1.05
-    assert second["unit_price"] == 0.53
+    assert second["unit_price"] == 1.05
+    assert second["line_total"] == 2.10
+
+
+# Discounted lines render the pre-discount price first (``--init``) and the
+# charged one second; only the second is billed.
+DISCOUNTED_ORDER_DETAIL = """
+<table class="basketTable basketTable--orderHistory"><tbody>
+  <div class="basketTable__row" role="row">
+    <div class="basketTable__cell basketTable__cell--product" role="cell">
+      <div class="product extras-container">
+        <div class="product__code">1624767</div>
+        <a href="/p/trata-1624767/" class="product__title">TRATA Τόνος σε Νερό 3x56g</a>
+      </div>
+    </div>
+    <div class="basketTable__cell basketTable__cell--price" role="cell">
+      <div class="priceContainer"><div class="priceContainer__price priceContainer__price priceContainer__price--init">5,68<span class="currency">€</span></div><div class="priceContainer__price">4,15<span class="currency">€</span></div></div>
+    </div>
+    <div class="basketTable__cell basketTable__cell--quant" role="cell">
+      <div class="quantinyNo">2 τεμ.</div>
+    </div>
+  </div>
+</tbody></table>
+"""
+
+
+def test_discounted_line_uses_the_charged_price_not_the_old_one() -> None:
+    order = parse.parse_order_detail(DISCOUNTED_ORDER_DETAIL)
+    item = order["items"][0]
+    assert item["price"] == "4,15 €"
+    assert item["unit_price"] == 4.15
+    assert item["line_total"] == 8.30

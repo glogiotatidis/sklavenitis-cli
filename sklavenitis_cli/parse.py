@@ -10,6 +10,7 @@ from __future__ import annotations
 import html as html_mod
 import json
 import re
+import unicodedata
 from typing import Any, Optional
 
 TAG_ATTR = re.compile(r"""([:\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.S)
@@ -78,6 +79,48 @@ KNOWN_STATUSES = re.compile(
     r"(Ολοκληρώθηκε|Παραδόθηκε|Σε εξέλιξη|Υπό επεξεργασία|Σε προετοιμασία|Ακυρώθηκε|Απέσταλται)",
     re.I,
 )
+# The order pages dress the same delivery date three ways: ``09/12/26`` in the
+# history table, ``9 Δεκεμβρίου 2026`` in the detail header, and a full ISO
+# timestamp in the JSON blobs. Callers that need arithmetic (a restock model,
+# a cron digest) cannot guess which one they got, so every date we emit carries
+# a ``date_iso`` alongside the display string.
+GREEK_MONTHS = {
+    "ιανουαριου": 1, "φεβρουαριου": 2, "μαρτιου": 3, "απριλιου": 4,
+    "μαιου": 5, "ιουνιου": 6, "ιουλιου": 7, "αυγουστου": 8,
+    "σεπτεμβριου": 9, "οκτωβριου": 10, "νοεμβριου": 11, "δεκεμβριου": 12,
+}
+
+
+def _fold(value: str) -> str:
+    """Lowercase and strip accents, so Νοεμβρίου == νοεμβριου."""
+    value = unicodedata.normalize("NFD", value.lower())
+    return "".join(ch for ch in value if not unicodedata.combining(ch))
+
+
+def iso_date(value: Optional[str]) -> Optional[str]:
+    """Normalise any date the order pages show to ``YYYY-MM-DD``.
+
+    Returns ``None`` when the string carries no recognisable date, so callers
+    keep the display value instead of guessing.
+    """
+    if not value:
+        return None
+    value = value.strip()
+    m = re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})", value)
+    if m:
+        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    m = re.match(r"(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})", value)
+    if m:
+        day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if year < 100:
+            year += 2000
+        return f"{year:04d}-{month:02d}-{day:02d}"
+    m = re.match(r"(\d{1,2})\s+([^\W\d_]+)\s+(\d{4})", value, re.UNICODE)
+    if m:
+        month = GREEK_MONTHS.get(_fold(m.group(2)))
+        if month:
+            return f"{int(m.group(3)):04d}-{month:02d}-{int(m.group(1)):02d}"
+    return None
 
 
 def attr(tag: str, name: str) -> Optional[str]:
@@ -367,6 +410,26 @@ def _cell_total(cell: str) -> Optional[str]:
     return m.group(0) if m else None
 
 
+# A discounted order line renders the old price first and the charged one
+# second: ``priceContainer__price--init`` 5,68 € followed by 4,15 €. Only the
+# charged price belongs in a line total — summing the ``--init`` values of one
+# live order gives 89,30 € against a 101,41 € basket.
+PRICE_VALUE = re.compile(
+    r"""class\s*=\s*["'][^"']*priceContainer__price[^"']*["'][^>]*>\s*(\d+[.,]\d{2})""",
+    re.I,
+)
+
+
+def _charged_price(cell: str) -> Optional[str]:
+    """The price actually billed in a basket-table price cell."""
+    values = [m.group(1) for m in PRICE_VALUE.finditer(cell)
+              if "--init" not in m.group(0)]
+    if values:
+        return values[-1]
+    m = PRICE_VALUE.search(cell)
+    return m.group(1) if m else None
+
+
 def _cell_status(cell: str) -> Optional[str]:
     m = re.search(r"<span\b[^>]*>(.*?)</span>", cell, re.S | re.I)
     if m:
@@ -411,6 +474,7 @@ def _order_table_rows(page: str) -> list[dict[str, Any]]:
             orders.append({
                 "number": number,
                 "date": date,
+                "date_iso": iso_date(date),
                 "total": _cell_total(cells[3]),
                 "status": _cell_status(cells[4]),
                 "detail_url": href,
@@ -461,6 +525,7 @@ def _recent_order_rows(page: str) -> list[dict[str, Any]]:
             orders.append({
                 "number": number,
                 "date": date,
+                "date_iso": iso_date(date),
                 "total": total,
                 "status": status,
                 "detail_url": _absolute(href),
@@ -496,13 +561,12 @@ def _order_history_items(page: str) -> list[dict[str, Any]]:
             quantity = greek_number(m.group(1))
         amounts = re.findall(r"(\d+[.,]\d{2})\s*€", body)
         price_txt = amounts[-1] + " €" if amounts else None
-        line_total = greek_number(amounts[-1]) if amounts else None
-        if line_total is not None and quantity:
-            unit_price = round(line_total / quantity, 2)
-        else:
+        unit_price = greek_number(amounts[-1]) if amounts else None
+        if unit_price is None:
             unit_price = _cart_price(block)
-            if unit_price is None:
-                unit_price = line_total
+        line_total = None
+        if unit_price is not None:
+            line_total = round(unit_price * quantity, 2) if quantity else unit_price
         items.append({
             "name": name,
             "sku": sku,
@@ -569,16 +633,21 @@ def _basket_table_items(page: str) -> list[dict[str, Any]]:
         seen.add(key)
         quantity_txt = _first_class_text(cells.get("quant") or "", r"quantity__value|quantinyNo")
         quantity = greek_number(quantity_txt) if quantity_txt else None
-        price_txt = _cell_total(cells.get("price") or "")
-        line_total = greek_number(price_txt) if price_txt else None
-        unit_price = _cart_price(product)
-        if unit_price is None and line_total is not None and quantity:
-            unit_price = round(line_total / quantity, 2)
+        # The "Αξία" cell holds the charged price of ONE unit (the second of
+        # the two values when the line is discounted), so the line total is
+        # unit × quantity, never the cell text on its own.
+        price_txt = _charged_price(cells.get("price") or "")
+        unit_price = greek_number(price_txt) if price_txt else None
+        if unit_price is None:
+            unit_price = _cart_price(product)
+        line_total = None
+        if unit_price is not None:
+            line_total = round(unit_price * quantity, 2) if quantity else unit_price
         items.append({
             "name": name,
             "sku": sku,
             "quantity": quantity,
-            "price": price_txt,
+            "price": price_txt + " €" if price_txt else None,
             "line_total": line_total,
             "unit_price": unit_price if unit_price is not None else line_total,
         })
@@ -657,6 +726,7 @@ def parse_order_detail(page: str) -> dict[str, Any]:
             m = KNOWN_STATUSES.search(body)
             status = m.group(1) if m else None
         order["status"] = status
+    order["date_iso"] = iso_date(order.get("date"))
     order["items"] = items
     return order
 
@@ -674,9 +744,11 @@ def parse_orders(page: str, options: Optional[dict[str, Any]] = None) -> list[di
         number = _order_number(block, body)
         if not number and index == 0 and fallback:
             number = str(fallback)
+        date = _order_date(block, body)
         orders.append({
             "number": number,
-            "date": _order_date(block, body),
+            "date": date,
+            "date_iso": iso_date(date),
             "total": _order_total(block, body),
             "status": _order_status(block, body),
             "items": _order_items(block),
@@ -684,9 +756,11 @@ def parse_orders(page: str, options: Optional[dict[str, Any]] = None) -> list[di
 
     if not orders and fallback:
         body = text(page)
+        date = _order_date(page, body)
         orders.append({
             "number": str(fallback),
-            "date": _order_date(page, body),
+            "date": date,
+            "date_iso": iso_date(date),
             "total": _order_total(page, body),
             "status": _order_status(page, body),
             "items": _order_items(page),
